@@ -2,7 +2,7 @@
   "id": "momai-docs-demo",
   "name": "MomAI Docs (Demo)",
   "demoOf": "momai-docs",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "is_official": true,
   "author": "WesleyQDev",
   "description": "Versão de demonstração do MomAI Docs para testar a criação de Ofícios e Cartas (1 página) na interface do estúdio.",
@@ -63,7 +63,7 @@
     }
   },
   "sdkVersion": 1,
-  "momai_compat": ">=1.22.0",
+  "momai_compat": ">=1.23.0",
   "sidebar": true,
   "background": true,
   "backgroundScript": "dist/runtime.js",

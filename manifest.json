@@ -1,7 +1,7 @@
 {
   "id": "momai-docs",
   "name": "MomAI Docs",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "is_official": true,
   "author": "WesleyQDev",
   "description": "Studio for creating documents, academic papers, letterhead fills, presentations, podcasts, and explainer videos grounded in your sources.",
@@ -111,7 +111,7 @@
     }
   },
   "sdkVersion": 1,
-  "momai_compat": ">=1.22.0",
+  "momai_compat": ">=1.23.0",
   "sidebar": true,
   "background": true,
   "backgroundScript": "dist/runtime.js",

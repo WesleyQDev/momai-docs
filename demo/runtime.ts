@@ -286,23 +286,50 @@ export async function run(toolName: string, args: Record<string, any> = {}): Pro
   return execute(toolName, args)
 }
 
-process.on('message', async (msg: any) => {
-  if (!msg || typeof msg !== 'object') return
-  if (msg.type === 'storage_response') {
-    storageResponseListener?.(msg)
-    return
-  }
-  if (msg.type === 'tool_call') {
-    try {
-      const result = await execute(msg.toolName, msg.args || {})
-      safeSend({ type: 'tool_result', callId: msg.callId, ok: true, result })
-    } catch (err: any) {
-      safeSend({
-        type: 'tool_result',
-        callId: msg.callId,
-        ok: false,
-        error: err?.message || String(err)
-      })
+if (!process.env.VITEST) {
+  const heartbeat = setInterval(() => {
+    safeSend({ type: 'heartbeat', timestamp: Date.now() })
+  }, 30000)
+  if (typeof heartbeat.unref === 'function') heartbeat.unref()
+
+  safeSend({ type: 'ready', worker: 'momai-docs-demo' })
+
+  process.on('message', async (msg: any) => {
+    if (!msg || typeof msg !== 'object') return
+    if (msg.type === 'storage-response' || msg.type === 'storage_response') {
+      storageResponseListener?.(msg)
+      return
     }
-  }
-})
+    if (msg.type === 'execute') {
+      const { requestId } = msg
+      const source = msg.payload || msg
+      const { toolName, args } = source || {}
+      try {
+        const result = await execute(toolName, args || {})
+        safeSend({ type: 'response', requestId, result })
+      } catch (err: any) {
+        safeSend({
+          type: 'response',
+          requestId,
+          result: { ok: false, error: err?.message || String(err) }
+        })
+      }
+    } else if (msg.type === 'tool_call') {
+      try {
+        const result = await execute(msg.toolName, msg.args || {})
+        safeSend({ type: 'tool_result', callId: msg.callId, ok: true, result })
+      } catch (err: any) {
+        safeSend({
+          type: 'tool_result',
+          callId: msg.callId,
+          ok: false,
+          error: err?.message || String(err)
+        })
+      }
+    } else if (msg.type === 'shutdown') {
+      process.exit(0)
+    }
+  })
+
+  process.on('disconnect', () => process.exit(0))
+}

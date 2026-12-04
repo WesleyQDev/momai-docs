@@ -146,6 +146,10 @@ function formatRelativeDate(
 export default function MomaiDocsPage() {
   const [locale, setLocale] = useState<DocsLocale>(() => resolveLocale(sdk.i18n?.getLocale?.()))
   const [view, setView] = useState<StudioView>('projects')
+  const homeScrollRef = useRef<HTMLElement | null>(null)
+  // Set when the user asks for the home screen while a generation is being
+  // watched, so the poll cannot drag them back to the result screen.
+  const suppressGenerationAutoOpenRef = useRef(false)
   const [initialCache] = useState<BootstrapCache | null>(() => {
     const cached = readBootstrapCache()
     return cached?.locale === locale ? cached : null
@@ -450,6 +454,36 @@ export default function MomaiDocsPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [editingTitle, modal, view])
 
+  // The host keeps extension pages mounted while the user switches tabs, so a
+  // new click on this extension's sidebar icon has to bring the studio back to
+  // its home screen. Without a listener the previous inner screen (workspace,
+  // export, models...) would stay on screen instead of the projects home.
+  useEffect(() => {
+    const handleSidebarClick = (event: Event) => {
+      const detail = (event as CustomEvent<{ path?: string; extensionId?: string }>).detail
+      if (detail?.path !== `/extensions/${EXT_ID}` && detail?.extensionId !== EXT_ID) return
+      suppressGenerationAutoOpenRef.current = true
+      setView('projects')
+      setModal('none')
+      setProjectContextMenu(null)
+      setArtifactContextMenu(null)
+      setRenameProjectTarget(null)
+      setRenameArtifactTarget(null)
+      setEditingTitle(false)
+      setSourcesPopoverOpen(false)
+      setHeaderDropdownOpen(false)
+      setFooterDropdownOpen(false)
+      setLogoDropdownOpen(false)
+      setSidebarSelectMode(false)
+      setSelectedProjectIds([])
+      requestAnimationFrame(() => {
+        if (homeScrollRef.current) homeScrollRef.current.scrollTop = 0
+      })
+    }
+    window.addEventListener('momai:sidebar-click', handleSidebarClick)
+    return () => window.removeEventListener('momai:sidebar-click', handleSidebarClick)
+  }, [])
+
   const t = (text: string, vars?: Record<string, string | number>) => translate(locale, text, vars)
   const GENERATING_STEPS = useMemo(() => generatingSteps(t), [locale])
   const TOOL_CATALOG = useMemo(
@@ -611,7 +645,7 @@ export default function MomaiDocsPage() {
 
   function pollGenerationUntilDone(projectId: string, toolId: string) {
     setSelectedTool(toolId)
-    setView('generating')
+    if (!suppressGenerationAutoOpenRef.current) setView('generating')
     setBusyMessage(`${t('Gerando...')} (${toolId})`)
     const poll = window.setInterval(async () => {
       try {
@@ -637,14 +671,17 @@ export default function MomaiDocsPage() {
           setActiveArtifact(list[0])
           setPreviewPageIdx(0)
           setExportTab('export')
-          setView('export')
-        } else {
-          setView('workspace')
+        }
+        // The user may have returned home (for example by re-clicking the
+        // sidebar icon) while the generation was being watched; in that case
+        // keep the result available without stealing the screen back.
+        if (!suppressGenerationAutoOpenRef.current) {
+          setView(list[0] ? 'export' : 'workspace')
         }
       } catch {
         window.clearInterval(poll)
         setBusyMessage(null)
-        setView('workspace')
+        if (!suppressGenerationAutoOpenRef.current) setView('workspace')
       }
     }, 1500)
   }
@@ -705,7 +742,7 @@ export default function MomaiDocsPage() {
               sessionStorage.removeItem('momai-docs:active-gen')
               if (list[0] && Number(list[0].createdAt || 0) >= Number(parsed.startedAt || 0)) {
                 setExportTab('export')
-                setView('export')
+                if (!suppressGenerationAutoOpenRef.current) setView('export')
               }
             }
           }
@@ -720,6 +757,7 @@ export default function MomaiDocsPage() {
   }
 
   async function openProject(proj: any) {
+    suppressGenerationAutoOpenRef.current = false
     activeProjectIdRef.current = proj.id
     setActiveProject(proj)
     setSuggestions([])
@@ -2152,7 +2190,7 @@ export default function MomaiDocsPage() {
 
         {/* ── TELA 01: HOME (TODOS OS MODELOS) ────────────────────────────────── */}
         {view === 'projects' && (
-          <main className="mdocs-scroll mdocs-demo-marketing">
+          <main ref={homeScrollRef} className="mdocs-scroll mdocs-demo-marketing">
             <div className="mdocs-container">
               <section className="space-y-3">
                 <div className="relative">
