@@ -271,7 +271,16 @@
           "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"], "description": "Language of the response with citations" },
           "limit": { "type": "number" },
           "answerWithCitations": { "type": "boolean" },
-          "history": { "type": "array" }
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": { "type": "string", "enum": ["user", "assistant"] },
+                "content": { "type": "string" }
+              }
+            }
+          }
         }
       }
     },
