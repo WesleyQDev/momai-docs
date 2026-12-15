@@ -20,7 +20,7 @@ const uiConfig = {
     '.png': 'dataurl',
     '.webp': 'dataurl'
   },
-  external: ['momai:sdk', 'react', 'react-dom', 'react/jsx-runtime', '@heroicons/react']
+  external: ['momai:sdk', 'react', 'react-dom', 'react/jsx-runtime']
 }
 
 const workerConfig = {
