@@ -1,19 +1,61 @@
 import { randomUUID } from 'node:crypto'
 import type { SourceSuggestion } from '../types.ts'
+import { parseSafePublicUrl, readResponseBytes } from './url-policy.ts'
 
-const REPUTABLE_DOMAIN_PATTERNS: Array<{ pattern: RegExp; score: number; label: 'high' | 'medium' }> = [
-  { pattern: /\.(gov|edu|mil)\b/i, score: 95, label: 'high' },
-  { pattern: /\.(gov\.br|edu\.br|jus\.br|leg\.br|org\.br)\b/i, score: 95, label: 'high' },
-  { pattern: /(scielo|scholar\.google|pubmed|arxiv\.org|nature\.com|ieee\.org|acm\.org|abnt\.org)/i, score: 92, label: 'high' },
-  { pattern: /(wikipedia\.org|github\.com|developer\.mozilla\.org|microsoft\.com|w3\.org)/i, score: 85, label: 'high' },
-  { pattern: /\.(org|edu)\b/i, score: 78, label: 'medium' }
+const REPUTABLE_DOMAIN_RULES: Array<{
+  suffixes: string[]
+  score: number
+  label: 'high' | 'medium'
+}> = [
+  { suffixes: ['gov', 'edu', 'mil'], score: 95, label: 'high' },
+  { suffixes: ['gov.br', 'edu.br', 'jus.br', 'leg.br', 'org.br'], score: 95, label: 'high' },
+  {
+    suffixes: [
+      'scielo.org',
+      'scielo.br',
+      'scholar.google.com',
+      'pubmed.ncbi.nlm.nih.gov',
+      'arxiv.org',
+      'nature.com',
+      'ieee.org',
+      'acm.org',
+      'abnt.org.br',
+      'abnt.org'
+    ],
+    score: 92,
+    label: 'high'
+  },
+  {
+    suffixes: ['wikipedia.org', 'github.com', 'developer.mozilla.org', 'microsoft.com', 'w3.org'],
+    score: 85,
+    label: 'high'
+  },
+  { suffixes: ['org'], score: 78, label: 'medium' }
 ]
 
-function evaluateDomain(url: string): { domain: string; score: number; label: 'high' | 'medium' | 'general' } {
+const MAX_DISCOVERY_RESPONSE_BYTES = 2 * 1024 * 1024
+
+export function normalizeDiscoveryHostname(hostname: string): string {
+  return String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^www\./, '')
+    .replace(/\.+$/, '')
+}
+
+export function hostMatchesDomainSuffix(hostname: string, suffix: string): boolean {
+  const host = normalizeDiscoveryHostname(hostname)
+  const normalizedSuffix = String(suffix || '').trim().toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '')
+  if (!host || !normalizedSuffix) return false
+  return host === normalizedSuffix || host.endsWith(`.${normalizedSuffix}`)
+}
+
+export function evaluateDomain(url: string): { domain: string; score: number; label: 'high' | 'medium' | 'general' } {
   try {
-    const host = new URL(url).hostname.replace(/^www\./, '')
-    for (const rule of REPUTABLE_DOMAIN_PATTERNS) {
-      if (rule.pattern.test(host)) {
+    const host = normalizeDiscoveryHostname(new URL(url).hostname)
+    if (!host) return { domain: 'web', score: 40, label: 'general' }
+    for (const rule of REPUTABLE_DOMAIN_RULES) {
+      if (rule.suffixes.some((suffix) => hostMatchesDomainSuffix(host, suffix))) {
         return { domain: host, score: rule.score, label: rule.label }
       }
     }
@@ -68,21 +110,26 @@ export async function discoverCuratedSources(opts: {
   const seenTitles = new Set<string>()
 
   const pushSuggestion = (title: string, url: string, snippet: string) => {
-    const cleanUrl = unwrapSearchUrl(url)
+    const unwrappedUrl = unwrapSearchUrl(url)
     const cleanTitle = decodeHtml(title)
-    if (!cleanUrl || !cleanTitle) return
+    if (!unwrappedUrl || !cleanTitle) return
+    const safeUrl = parseSafePublicUrl(unwrappedUrl)
+    if (!safeUrl) return
+    const cleanUrl = unwrappedUrl
     const normUrl = cleanUrl.split('#')[0]
     const normTitle = cleanTitle.toLowerCase()
     if (seenUrls.has(normUrl) || seenTitles.has(normTitle)) return
     seenUrls.add(normUrl)
     seenTitles.add(normTitle)
     const rel = evaluateDomain(cleanUrl)
+    const host = normalizeDiscoveryHostname(safeUrl.hostname)
+    const isYouTube = hostMatchesDomainSuffix(host, 'youtube.com') || hostMatchesDomainSuffix(host, 'youtu.be')
     suggestions.push({
       id: `sug-${randomUUID().slice(0, 8)}`,
       title: cleanTitle,
       url: cleanUrl,
       domain: rel.domain,
-      kind: /youtube\.com|youtu\.be/i.test(cleanUrl) ? 'youtube' : 'url',
+      kind: isYouTube ? 'youtube' : 'url',
       reliabilityScore: rel.score,
       reliabilityLabel: rel.label,
       snippet: decodeHtml(snippet) || translateCore(locale, 'Página web sugerida'),
@@ -100,7 +147,7 @@ export async function discoverCuratedSources(opts: {
       signal: AbortSignal.timeout(8000)
     })
     if (res.ok) {
-      const html = await res.text()
+      const html = (await readResponseBytes(res, MAX_DISCOVERY_RESPONSE_BYTES)).toString('utf8')
       const anchors = [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)]
       let current: { title: string; url: string; snippet: string } | null = null
       for (const m of anchors) {
@@ -136,7 +183,8 @@ export async function discoverCuratedSources(opts: {
           signal: AbortSignal.timeout(5000)
         })
         if (wRes.ok) {
-          const data = (await wRes.json()) as [string, string[], string[], string[]]
+          const wikiBytes = await readResponseBytes(wRes, MAX_DISCOVERY_RESPONSE_BYTES)
+          const data = JSON.parse(wikiBytes.toString('utf8')) as [string, string[], string[], string[]]
           const titles = Array.isArray(data?.[1]) ? data[1] : []
           const descs = Array.isArray(data?.[2]) ? data[2] : []
           const urls = Array.isArray(data?.[3]) ? data[3] : []
