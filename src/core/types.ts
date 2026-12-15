@@ -83,6 +83,7 @@ export interface SourceRecord {
   pinned: boolean
   active: boolean
   contentHash: string
+  inputHash?: string
   totalChars: number
   totalChunks: number
   pageCount?: number

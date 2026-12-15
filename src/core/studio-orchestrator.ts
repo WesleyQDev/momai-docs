@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { createHash, randomUUID } from 'node:crypto'
+import { strFromU8, strToU8, zipSync } from 'fflate'
 import { z } from 'zod'
 import type {
   ArtifactRecord,
@@ -10,6 +10,7 @@ import type {
   GroundingMode,
   HostBridge,
   ProjectRecord,
+  SourceChunkRecord,
   SourceRecord,
   ToolId,
   UserProfile
@@ -46,7 +47,14 @@ const LOGO_CAPABLE_TOOLS = new Set<ToolId>([
 ])
 import { createDefaultBrandKit, getBrandKitForProject, saveBrandKit } from './templates/brand-kit.ts'
 import { renderDocxAndPdf } from './engines/docx-pdf-engine.ts'
-import { analyzeLetterheadFile, fillDocxLetterhead, fillPdfLetterhead } from './engines/letterhead-engine.ts'
+import {
+  analyzeLetterheadFile,
+  boundedUnzipSync,
+  decodeBase64WithLimit,
+  fillDocxLetterhead,
+  fillPdfLetterhead,
+  LETTERHEAD_MAX_FILE_BYTES
+} from './engines/letterhead-engine.ts'
 import { renderPptxAndPdf } from './engines/pptx-engine.ts'
 import { renderPodcastArtifact } from './engines/podcast-engine.ts'
 import { renderPngToJpg, renderSvgToPng, renderVideoArtifact } from './engines/video-engine.ts'
@@ -82,6 +90,269 @@ function compactPreviewSvgsForStorage(svgs: string[], maxTotalBytes = 1_500_000)
   return out
 }
 
+const BUNDLE_SCHEMA_V1 = 'momai-docs-bundle-v1'
+const BUNDLE_SCHEMA_V2 = 'momai-docs-bundle-v2'
+const MAX_BUNDLE_ZIP_BYTES = 16 * 1024 * 1024
+const BUNDLE_ZIP_LIMITS = {
+  maxCompressedBytes: MAX_BUNDLE_ZIP_BYTES,
+  maxEntries: 64,
+  maxEntryBytes: 48 * 1024 * 1024,
+  maxTotalBytes: 64 * 1024 * 1024
+}
+
+const bundleProjectSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string(),
+    description: z.string().optional(),
+    profile: z.string().optional(),
+    groundingMode: z.enum(['sources_only', 'sources_plus_general']).optional(),
+    brandKitId: z.string().nullable().optional(),
+    archived: z.boolean().optional(),
+    pinned: z.boolean().optional(),
+    titleLocked: z.boolean().optional(),
+    isExample: z.boolean().optional(),
+    createdAt: z.number().optional(),
+    updatedAt: z.number().optional()
+  })
+  .passthrough()
+
+const bundleSourceSchema = z
+  .object({
+    id: z.string().min(1),
+    projectId: z.string().min(1),
+    kind: z.enum(['file', 'url', 'youtube', 'text']),
+    title: z.string(),
+    status: z.enum(['queued', 'extracting', 'indexing', 'ready', 'error']).optional(),
+    pinned: z.boolean().optional(),
+    active: z.boolean().optional(),
+    contentHash: z.string().optional(),
+    inputHash: z.string().optional(),
+    totalChars: z.number().optional(),
+    totalChunks: z.number().optional(),
+    pageCount: z.number().optional(),
+    summary: z.string().optional(),
+    extractedImages: z.array(z.record(z.string(), z.any())).optional(),
+    lastSyncedAt: z.number().optional(),
+    remoteChanged: z.boolean().optional(),
+    createdAt: z.number().optional(),
+    updatedAt: z.number().optional()
+  })
+  .passthrough()
+
+const bundleArtifactSchema = z
+  .object({
+    id: z.string().min(1),
+    projectId: z.string().min(1),
+    toolId: z.string().min(1),
+    templateId: z.string().optional(),
+    title: z.string(),
+    summary: z.string().optional(),
+    status: z.enum(['draft', 'ready', 'error']).optional(),
+    currentVersion: z.number().optional(),
+    groundingMode: z.enum(['sources_only', 'sources_plus_general']).optional(),
+    providerUsed: z.string().optional(),
+    modelUsed: z.string().optional(),
+    structuredData: z.record(z.string(), z.any()).optional(),
+    citations: z.array(z.any()).optional(),
+    previewSvgs: z.array(z.string()).optional(),
+    exportFiles: z.record(z.string(), z.any()).optional(),
+    qaReport: z.any().optional(),
+    createdAt: z.number().optional(),
+    updatedAt: z.number().optional()
+  })
+  .passthrough()
+
+const bundleArtifactVersionSchema = z
+  .object({
+    id: z.string().min(1),
+    artifactId: z.string().min(1),
+    versionNumber: z.number(),
+    instruction: z.string().optional(),
+    structuredData: z.record(z.string(), z.any()).optional(),
+    citations: z.array(z.any()).optional(),
+    previewSvgs: z.array(z.string()).optional(),
+    exportFiles: z.record(z.string(), z.any()).optional(),
+    qaReport: z.any().optional(),
+    createdAt: z.number().optional()
+  })
+  .passthrough()
+
+const bundleChunkSchema = z
+  .object({
+    id: z.string().min(1),
+    projectId: z.string().min(1),
+    sourceId: z.string().min(1),
+    sourceTitle: z.string().optional(),
+    chunkIndex: z.number().optional(),
+    pageOrSlide: z.string().optional(),
+    timestamp: z.string().optional(),
+    sectionTitle: z.string().optional(),
+    text: z.string(),
+    contentHash: z.string().optional(),
+    embedding: z.array(z.number()).nullable().optional(),
+    embeddingModel: z.string().nullable().optional()
+  })
+  .passthrough()
+
+const bundleBrandKitSchema = z
+  .object({
+    id: z.string().min(1),
+    projectId: z.string().min(1),
+    name: z.string(),
+    institutionName: z.string().optional(),
+    department: z.string().optional(),
+    footerText: z.string().optional(),
+    headerText: z.string().optional(),
+    logoDataUrl: z.string().optional(),
+    headerLogoDataUrl: z.string().optional(),
+    footerLogoDataUrl: z.string().optional(),
+    headerAlign: z.enum(['left', 'center', 'right']).optional(),
+    footerAlign: z.enum(['left', 'center', 'right']).optional(),
+    logoPlacement: z.enum(['header', 'footer', 'both']).optional(),
+    logoInHeader: z.boolean().optional(),
+    logoInFooter: z.boolean().optional(),
+    signatureName: z.string().optional(),
+    signatureRole: z.string().optional(),
+    logoPath: z.string().optional(),
+    primaryColor: z.string().optional(),
+    secondaryColor: z.string().optional(),
+    accentColor: z.string().optional(),
+    headingFont: z.string().optional(),
+    bodyFont: z.string().optional(),
+    updatedAt: z.number().optional()
+  })
+  .passthrough()
+
+const bundleV1Schema = z
+  .object({
+    schema: z.literal(BUNDLE_SCHEMA_V1),
+    exportedAt: z.number().optional(),
+    project: bundleProjectSchema,
+    sources: z.array(bundleSourceSchema).optional(),
+    artifacts: z.array(bundleArtifactSchema).optional(),
+    brandKit: bundleBrandKitSchema.nullable().optional()
+  })
+  .passthrough()
+
+const bundleV2Schema = z
+  .object({
+    schema: z.literal(BUNDLE_SCHEMA_V2),
+    exportedAt: z.number().optional(),
+    project: bundleProjectSchema,
+    sources: z.array(bundleSourceSchema),
+    artifacts: z.array(bundleArtifactSchema),
+    artifactVersions: z.array(bundleArtifactVersionSchema).optional(),
+    chunks: z.array(bundleChunkSchema),
+    brandKit: bundleBrandKitSchema.nullable().optional()
+  })
+  .passthrough()
+
+function stripRowMeta<T extends Record<string, any>>(record: T): T {
+  if (!record || typeof record !== 'object') return record
+  const { _rowId, ...rest } = record
+  return rest as T
+}
+
+function normalizeCitationText(value: unknown): string {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+function citationDedupeKey(citation: CitationRef): string {
+  return `${citation.sourceId}\u0000${citation.locator}`
+}
+
+export function citationsFromChunks(chunks: Array<Partial<SourceChunkRecord> & { pageOrSlide?: string; text?: string }>): CitationRef[] {
+  const out: CitationRef[] = []
+  const seen = new Set<string>()
+  for (const chunk of chunks || []) {
+    if (!chunk || typeof chunk.sourceId !== 'string' || !chunk.sourceId) continue
+    const citation: CitationRef = {
+      sourceId: chunk.sourceId,
+      sourceTitle: String(chunk.sourceTitle || ''),
+      locator: String(chunk.pageOrSlide || ''),
+      snippet: String(chunk.text || '').slice(0, 180)
+    }
+    const key = citationDedupeKey(citation)
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(citation)
+    }
+  }
+  return out
+}
+
+/**
+ * Validates LLM-provided citations against the chunks actually retrieved for
+ * this generation. Invalid source ids / locators are dropped; mismatched
+ * snippets and titles are repaired from the matched chunk. An empty or
+ * invalid LLM list never erases retrieval citations in `sources_only` mode.
+ */
+export function reconcileCitations(
+  rawCitations: unknown,
+  chunks: Array<Partial<SourceChunkRecord> & { pageOrSlide?: string; text?: string }>,
+  groundingMode: GroundingMode
+): CitationRef[] {
+  const retrievalCitations = citationsFromChunks(chunks)
+  if (!Array.isArray(rawCitations)) return retrievalCitations
+
+  const out: CitationRef[] = []
+  const seen = new Set<string>()
+  for (const raw of rawCitations) {
+    if (!raw || typeof raw !== 'object') continue
+    const candidate = raw as Record<string, unknown>
+    const sourceId = typeof candidate.sourceId === 'string' ? candidate.sourceId.trim() : ''
+    if (!sourceId) continue
+    const sourceChunks = (chunks || []).filter((chunk) => chunk && chunk.sourceId === sourceId)
+    if (sourceChunks.length === 0) continue
+
+    const requestedLocator = typeof candidate.locator === 'string' ? candidate.locator.trim() : ''
+    const requestedLocatorNorm = normalizeCitationText(requestedLocator)
+    const requestedSnippet = typeof candidate.snippet === 'string' ? candidate.snippet.trim() : ''
+    const requestedSnippetNorm = normalizeCitationText(requestedSnippet)
+
+    let matched: (Partial<SourceChunkRecord> & { pageOrSlide?: string; text?: string }) | undefined
+    if (requestedLocatorNorm) {
+      matched = sourceChunks.find(
+        (chunk) =>
+          normalizeCitationText(chunk.pageOrSlide) === requestedLocatorNorm &&
+          (!requestedSnippetNorm || normalizeCitationText(chunk.text).includes(requestedSnippetNorm))
+      )
+      if (!matched) {
+        matched = sourceChunks.find((chunk) => normalizeCitationText(chunk.pageOrSlide) === requestedLocatorNorm)
+      }
+    }
+    if (!matched && requestedSnippetNorm) {
+      matched = sourceChunks.find((chunk) => normalizeCitationText(chunk.text).includes(requestedSnippetNorm))
+    }
+    if (!matched && !requestedLocatorNorm && !requestedSnippetNorm && sourceChunks.length === 1) {
+      matched = sourceChunks[0]
+    }
+    if (!matched) continue
+
+    const chunkText = String(matched.text || '')
+    const snippetValid =
+      Boolean(requestedSnippetNorm) && normalizeCitationText(chunkText).includes(requestedSnippetNorm)
+    const citation: CitationRef = {
+      sourceId: String(matched.sourceId),
+      sourceTitle: String(matched.sourceTitle || ''),
+      locator: String(matched.pageOrSlide || ''),
+      snippet: snippetValid ? requestedSnippet.slice(0, 300) : chunkText.slice(0, 180)
+    }
+    const key = citationDedupeKey(citation)
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(citation)
+    }
+  }
+
+  if (out.length === 0 && groundingMode === 'sources_only') return retrievalCitations
+  return out
+}
+
 export interface TrialState {
   firstUsedAt: number
   generationsCount: number
@@ -110,24 +381,132 @@ export class StudioOrchestrator {
     return Boolean(requestId && this.cancelledRequestIds.has(requestId))
   }
 
+  private async deleteRowsWhere(collection: string, where: Record<string, unknown>, batchSize = 200): Promise<number> {
+    let total = 0
+    for (let guard = 0; guard < 10000; guard++) {
+      const rows = (await this.bridge.collections.list(collection, { where, limit: batchSize })) as any[]
+      if (!rows.length) break
+      let removed = 0
+      for (const row of rows) {
+        if (row?._rowId !== undefined) {
+          await this.bridge.collections.remove(collection, row._rowId)
+          removed += 1
+          total += 1
+        }
+      }
+      if (removed === 0) break
+    }
+    return total
+  }
+
+  private async listAllRows(collection: string, where: Record<string, unknown>, pageSize = 200): Promise<any[]> {
+    const out: any[] = []
+    const seen = new Set<string>()
+    let offset = 0
+    for (let guard = 0; guard < 10000; guard++) {
+      const rows = (await this.bridge.collections.list(collection, {
+        where,
+        limit: pageSize,
+        offset
+      })) as any[]
+      if (!rows.length) break
+      let added = 0
+      for (const row of rows) {
+        const key =
+          row?._rowId !== undefined
+            ? `r:${row._rowId}`
+            : row?.id !== undefined
+              ? `i:${row.id}`
+              : JSON.stringify(row)
+        if (!seen.has(key)) {
+          seen.add(key)
+          out.push(row)
+          added += 1
+        }
+      }
+      if (added === 0) break
+      offset += rows.length
+    }
+    return out
+  }
+
+  private async removeSessionFiles(prefix: string, explicitPaths: string[] = []): Promise<void> {
+    const paths = new Set<string>()
+    for (const path of explicitPaths) {
+      if (typeof path === 'string' && path.trim()) paths.add(path.trim())
+    }
+    try {
+      const listed = await this.bridge.sessionFiles.list(prefix)
+      for (const path of listed || []) {
+        if (!prefix || String(path).startsWith(prefix)) paths.add(String(path))
+      }
+    } catch {
+      // Missing prefix or unavailable sessionFiles should not fail deletion.
+    }
+    for (const path of paths) {
+      try {
+        await this.bridge.sessionFiles.remove(path)
+      } catch {
+        // Ignore individual file removal failures and continue cascading.
+      }
+    }
+  }
+
+  private computeSourceInputHash(opts: {
+    kind: 'file' | 'url' | 'youtube' | 'text'
+    contentBase64?: string
+    text?: string
+    url?: string
+  }): string | undefined {
+    let material: string | null = null
+    if (opts.kind === 'text') {
+      material = `text:${opts.text ?? ''}`
+    } else if (opts.kind === 'url' || opts.kind === 'youtube') {
+      material = `${opts.kind}:${opts.url ?? ''}`
+    } else if (opts.kind === 'file' && opts.contentBase64) {
+      const raw = String(opts.contentBase64).replace(/^data:[^;]+;base64,/i, '')
+      material = `file:${raw}`
+    }
+    if (material === null) return undefined
+    return createHash('sha256').update(material).digest('hex')
+  }
+
   async ensureOnboardingSampleProject(locale?: DocsLocale): Promise<ProjectRecord[]> {
     const resolvedLocale = normalizeLocale(locale)
     const copy = onboardingSampleCopy(resolvedLocale)
+    const sampleProjectId = 'proj-exemplo-onboarding'
     const existing = (await this.bridge.collections.list('projects', { limit: 500 })) as ProjectRecord[]
+    const alreadySeeded = await this.bridge.storage.get<boolean>('onboarding_sample_seeded').catch(() => false)
+
     if (existing.length > 0) {
+      const sampleProject = existing.find((project) => project.id === sampleProjectId)
+      if (sampleProject && !alreadySeeded) {
+        const sampleSources = (await this.bridge.collections.list('sources', {
+          where: { projectId: sampleProjectId },
+          limit: 10
+        })) as SourceRecord[]
+        if (sampleSources.length === 0) {
+          await this.addSource({
+            projectId: sampleProjectId,
+            kind: 'text',
+            title: copy.sourceTitle,
+            text: copy.sourceText,
+            pinned: true,
+            locale: resolvedLocale
+          })
+        }
+        await this.bridge.storage.set('onboarding_sample_seeded', true)
+      }
       return existing.map((project) =>
         project.isExample ? { ...project, name: copy.projectName, description: copy.projectDescription } : project
       )
     }
 
-    const alreadySeeded = await this.bridge.storage.get<boolean>('onboarding_sample_seeded').catch(() => false)
     if (alreadySeeded) return []
-    await this.bridge.storage.set('onboarding_sample_seeded', true)
 
-    const projectId = 'proj-exemplo-onboarding'
     const now = Date.now()
     const sampleProject: ProjectRecord = {
-      id: projectId,
+      id: sampleProjectId,
       name: copy.projectName,
       description: copy.projectDescription,
       profile: 'general',
@@ -139,15 +518,24 @@ export class StudioOrchestrator {
     }
     await this.bridge.collections.upsert('projects', sampleProject as unknown as Record<string, unknown>)
 
-    await this.addSource({
-      projectId,
-      kind: 'text',
-      title: copy.sourceTitle,
-      text: copy.sourceText,
-      pinned: true,
-      locale: resolvedLocale
-    })
+    try {
+      await this.addSource({
+        projectId: sampleProjectId,
+        kind: 'text',
+        title: copy.sourceTitle,
+        text: copy.sourceText,
+        pinned: true,
+        locale: resolvedLocale
+      })
+    } catch (err) {
+      // Roll back a freshly created sample project so a transient failure does
+      // not leave a half-seeded example forever.
+      await this.deleteProject(sampleProjectId).catch(() => {})
+      await this.bridge.storage.set('onboarding_sample_seeded', false).catch(() => {})
+      throw err
+    }
 
+    await this.bridge.storage.set('onboarding_sample_seeded', true)
     return [sampleProject]
   }
 
@@ -183,19 +571,57 @@ export class StudioOrchestrator {
   }
 
   async deleteProject(projectId: string): Promise<{ ok: boolean }> {
-    const projects = (await this.bridge.collections.list('projects', { where: { id: projectId }, limit: 1 })) as any[]
-    if (projects[0]?._rowId !== undefined) {
-      await this.bridge.collections.remove('projects', projects[0]._rowId)
+    // Artifacts + their versions and session files.
+    for (let guard = 0; guard < 10000; guard++) {
+      const artifacts = (await this.bridge.collections.list('artifacts', {
+        where: { projectId },
+        limit: 200
+      })) as any[]
+      if (!artifacts.length) break
+      let removed = 0
+      for (const artifact of artifacts) {
+        await this.deleteRowsWhere('artifact_versions', { artifactId: artifact.id })
+        const exportPaths = Object.values(artifact.exportFiles || {}).filter(
+          (value): value is string => typeof value === 'string'
+        )
+        await this.removeSessionFiles(`artifacts/${artifact.id}/`, exportPaths)
+        if (artifact._rowId !== undefined) {
+          await this.bridge.collections.remove('artifacts', artifact._rowId)
+          removed += 1
+        }
+      }
+      if (removed === 0) break
     }
-    const sources = (await this.bridge.collections.list('sources', { where: { projectId }, limit: 200 })) as any[]
-    for (const s of sources) {
-      await this.rag.removeSourceChunks(s.id)
-      if (s._rowId !== undefined) await this.bridge.collections.remove('sources', s._rowId)
+
+    // Sources + chunks and extracted image files.
+    for (let guard = 0; guard < 10000; guard++) {
+      const sources = (await this.bridge.collections.list('sources', {
+        where: { projectId },
+        limit: 200
+      })) as any[]
+      if (!sources.length) break
+      let removed = 0
+      for (const source of sources) {
+        await this.deleteRowsWhere('chunks', { sourceId: source.id })
+        const imagePaths = Array.isArray(source.extractedImages)
+          ? source.extractedImages
+              .map((image: any) => image?.relativePath)
+              .filter((value: unknown): value is string => typeof value === 'string' && value.length > 0)
+          : []
+        await this.removeSessionFiles(`sources/${projectId}/${source.id}/`, imagePaths)
+        if (source._rowId !== undefined) {
+          await this.bridge.collections.remove('sources', source._rowId)
+          removed += 1
+        }
+      }
+      if (removed === 0) break
     }
-    const artifacts = (await this.bridge.collections.list('artifacts', { where: { projectId }, limit: 200 })) as any[]
-    for (const a of artifacts) {
-      if (a._rowId !== undefined) await this.bridge.collections.remove('artifacts', a._rowId)
-    }
+
+    await this.deleteRowsWhere('chunks', { projectId })
+    await this.deleteRowsWhere('brand_kits', { projectId })
+    await this.deleteRowsWhere('tts_cache', { projectId })
+    await this.removeSessionFiles(`sources/${projectId}/`)
+    await this.deleteRowsWhere('projects', { id: projectId })
     return { ok: true }
   }
 
@@ -213,6 +639,18 @@ export class StudioOrchestrator {
   }): Promise<SourceRecord> {
     const sourceId = `src-${randomUUID().slice(0, 8)}`
     const now = Date.now()
+    const inputHash = this.computeSourceInputHash(opts)
+
+    // Cheap pre-flight dedup before expensive ingestion side effects (OCR,
+    // transcription, extracted image writes, etc.).
+    if (inputHash) {
+      const existingByInput = (await this.bridge.collections.list('sources', {
+        where: { projectId: opts.projectId, inputHash },
+        limit: 1
+      })) as SourceRecord[]
+      if (existingByInput[0]) return existingByInput[0]
+    }
+
     const ingested = await ingestSource({
       projectId: opts.projectId,
       sourceId,
@@ -228,12 +666,16 @@ export class StudioOrchestrator {
       bridge: this.bridge
     })
 
-    // Deduplicate by contentHash inside the same project
+    // Deduplicate by contentHash inside the same project (also supports legacy
+    // sources created before inputHash existed).
     const existing = (await this.bridge.collections.list('sources', {
       where: { projectId: opts.projectId, contentHash: ingested.contentHash },
       limit: 1
     })) as SourceRecord[]
-    if (existing[0]) return existing[0]
+    if (existing[0]) {
+      await this.removeSessionFiles(`sources/${opts.projectId}/${sourceId}/`)
+      return existing[0]
+    }
 
     const caps = await this.llm.getCapabilities().catch(() => null)
     const maxChunkChars = caps ? this.llm.recommendedRetrievalConfig(caps).maxChunkChars : 1100
@@ -267,6 +709,7 @@ export class StudioOrchestrator {
       pinned: Boolean(opts.pinned),
       active: true,
       contentHash: ingested.contentHash,
+      ...(inputHash ? { inputHash } : {}),
       totalChars: ingested.totalChars,
       totalChunks: chunks.length,
       pageCount: ingested.pageCount,
@@ -607,10 +1050,12 @@ export class StudioOrchestrator {
       locale
     })
 
-    if (ragRes.chunks.length === 0 && requestedMode === 'sources_only' && !opts.instructions?.trim() && !project?.name?.trim()) {
-      throw new Error(tr('Adicione ao menos uma fonte ou preencha as instruções antes de gerar.'))
+    if (ragRes.chunks.length === 0 && requestedMode === 'sources_only') {
+      throw new Error(
+        `${tr('Somente fontes')}: ${tr('Adicione ao menos uma fonte ou preencha as instruções antes de gerar.')}`
+      )
     }
-    const groundingMode: GroundingMode = ragRes.chunks.length === 0 ? 'sources_plus_general' : requestedMode
+    const groundingMode: GroundingMode = requestedMode
 
     const systemPrompt = buildGroundingSystemPrompt({
       groundingMode,
@@ -850,14 +1295,14 @@ export class StudioOrchestrator {
       }
     }
 
-    const citations: CitationRef[] = Array.isArray(structuredData.citations)
-      ? structuredData.citations
-      : ragRes.citations
+    const citations: CitationRef[] = reconcileCitations(structuredData.citations, ragRes.chunks, groundingMode)
+    structuredData.citations = citations
 
     reportProgress('rendering', 75, tr('Renderizando artefato final e pré-visualizações...'))
     const artifactId = `art-${randomUUID().slice(0, 8)}`
     const rendered = await this.renderArtifactOutputs({
       artifactId,
+      projectId: opts.projectId,
       versionNumber: 1,
       toolId: opts.toolId,
       templateId: template.id,
@@ -949,6 +1394,7 @@ export class StudioOrchestrator {
 
   private async renderArtifactOutputs(opts: {
     artifactId: string
+    projectId?: string
     versionNumber: number
     toolId: ToolId
     templateId: string
@@ -970,8 +1416,11 @@ export class StudioOrchestrator {
     const exportFiles: Partial<Record<ExportFormat, string>> = {}
 
     if (opts.toolId === 'letterhead' && opts.letterheadFileBase64) {
-      const raw = opts.letterheadFileBase64.replace(/^data:[^;]+;base64,/, '')
-      const tplBuf = Buffer.from(raw, 'base64')
+      const tplBuf = decodeBase64WithLimit(
+        opts.letterheadFileBase64,
+        LETTERHEAD_MAX_FILE_BYTES,
+        tr('Arquivo de timbrado acima do limite de tamanho permitido.')
+      )
       const isPdf = (opts.letterheadFileName || '').toLowerCase().endsWith('.pdf')
       if (isPdf) {
         const analysis = await analyzeLetterheadFile(opts.letterheadFileName || 'letterhead.pdf', tplBuf)
@@ -1064,6 +1513,7 @@ export class StudioOrchestrator {
     if (opts.toolId === 'podcast') {
       const res = await renderPodcastArtifact({
         bridge: this.bridge,
+        projectId: opts.projectId,
         title: String(opts.structuredData.title || 'Podcast MomAI Docs'),
         turns: Array.isArray(opts.structuredData.turns) ? opts.structuredData.turns : [],
         voiceA: opts.options?.voiceA,
@@ -1262,6 +1712,9 @@ export class StudioOrchestrator {
       locale
     })
 
+    const refinedCitations = reconcileCitations(refinedRes.data.citations, ragRes.chunks, current.groundingMode)
+    const refinedData = { ...refinedRes.data, citations: refinedCitations }
+
     const nextVersion = current.currentVersion + 1
     const template = localizeTemplate(
       templateRegistry.getById(current.templateId) || templateRegistry.getDefaultForTool(current.toolId),
@@ -1272,11 +1725,12 @@ export class StudioOrchestrator {
 
     const rendered = await this.renderArtifactOutputs({
       artifactId: current.id,
+      projectId: current.projectId,
       versionNumber: nextVersion,
       toolId: current.toolId,
       templateId: current.templateId,
       tokens,
-      structuredData: refinedRes.data,
+      structuredData: refinedData,
       brandKit,
       locale
     })
@@ -1285,7 +1739,8 @@ export class StudioOrchestrator {
     const updated: ArtifactRecord = {
       ...current,
       currentVersion: nextVersion,
-      structuredData: refinedRes.data,
+      structuredData: refinedData,
+      citations: refinedCitations,
       previewSvgs: storedRefinedSvgs,
       exportFiles: rendered.exportFiles,
       qaReport: rendered.qaReport,
@@ -1298,8 +1753,8 @@ export class StudioOrchestrator {
       artifactId: current.id,
       versionNumber: nextVersion,
       instruction: opts.instruction,
-      structuredData: refinedRes.data,
-      citations: current.citations,
+      structuredData: refinedData,
+      citations: refinedCitations,
       previewSvgs: storedRefinedSvgs,
       exportFiles: rendered.exportFiles,
       qaReport: rendered.qaReport,
@@ -1314,10 +1769,26 @@ export class StudioOrchestrator {
     const resolvedLocale = normalizeLocale(locale)
     const projects = (await this.bridge.collections.list('projects', { where: { id: projectId }, limit: 1 })) as ProjectRecord[]
     if (!projects[0]) throw new Error(translateCore(resolvedLocale, 'Projeto não encontrado'))
-    const sources = await this.bridge.collections.list('sources', { where: { projectId }, limit: 200 })
-    const artifacts = await this.bridge.collections.list('artifacts', { where: { projectId }, limit: 200 })
+    const sources = await this.listAllRows('sources', { projectId })
+    const artifacts = await this.listAllRows('artifacts', { projectId })
+    const chunks = await this.listAllRows('chunks', { projectId })
+    const artifactVersions: any[] = []
+    for (const artifact of artifacts) {
+      if (!artifact?.id) continue
+      const versions = await this.listAllRows('artifact_versions', { artifactId: artifact.id })
+      artifactVersions.push(...versions)
+    }
     const brandKit = await getBrandKitForProject(this.bridge, projectId, resolvedLocale)
-    const manifest = { schema: 'momai-docs-bundle-v1', exportedAt: Date.now(), project: projects[0], sources, artifacts, brandKit }
+    const manifest = {
+      schema: BUNDLE_SCHEMA_V2,
+      exportedAt: Date.now(),
+      project: stripRowMeta(projects[0] as any),
+      sources: sources.map(stripRowMeta),
+      artifacts: artifacts.map(stripRowMeta),
+      artifactVersions: artifactVersions.map(stripRowMeta),
+      chunks: chunks.map(stripRowMeta),
+      brandKit: brandKit ? stripRowMeta(brandKit as any) : null
+    }
     const zipBytes = zipSync({ 'project.json': strToU8(JSON.stringify(manifest, null, 2)) }, { level: 6 })
     return {
       fileName: `${projects[0].name.replace(/[^a-zA-Z0-9_-]+/g, '_')}.momai-docs`,
@@ -1325,22 +1796,306 @@ export class StudioOrchestrator {
     }
   }
 
+  private remapExportFiles(
+    raw: unknown,
+    oldArtifactId: string,
+    newArtifactId: string
+  ): Partial<Record<ExportFormat, string>> {
+    const out: Partial<Record<ExportFormat, string>> = {}
+    if (!raw || typeof raw !== 'object') return out
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value !== 'string' || !value) continue
+      const oldPrefix = `artifacts/${oldArtifactId}/`
+      const nextPath = value.startsWith(oldPrefix)
+        ? `artifacts/${newArtifactId}/${value.slice(oldPrefix.length)}`
+        : value
+      out[key as ExportFormat] = nextPath
+    }
+    return out
+  }
+
+  private remapCitationList(raw: unknown, sourceIdMap: Map<string, string>): CitationRef[] {
+    if (!Array.isArray(raw)) return []
+    const out: CitationRef[] = []
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue
+      const candidate = item as Record<string, unknown>
+      const oldSourceId = typeof candidate.sourceId === 'string' ? candidate.sourceId : ''
+      const mappedSourceId = sourceIdMap.get(oldSourceId)
+      if (!mappedSourceId) continue
+      const citation: CitationRef = {
+        sourceId: mappedSourceId,
+        sourceTitle: typeof candidate.sourceTitle === 'string' ? candidate.sourceTitle : '',
+        locator: typeof candidate.locator === 'string' ? candidate.locator : ''
+      }
+      if (typeof candidate.snippet === 'string') citation.snippet = candidate.snippet
+      out.push(citation)
+    }
+    return out
+  }
+
+  private remapStructuredDataCitations(raw: unknown, sourceIdMap: Map<string, string>): Record<string, any> {
+    const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...(raw as Record<string, any>) } : {}
+    if (Array.isArray(base.citations)) {
+      base.citations = this.remapCitationList(base.citations, sourceIdMap)
+    }
+    return base
+  }
+
   async importProjectBundle(bundleBase64: string, locale?: DocsLocale): Promise<ProjectRecord> {
     const resolvedLocale = normalizeLocale(locale)
-    const files = unzipSync(Buffer.from(bundleBase64, 'base64'))
-    if (!files['project.json']) throw new Error(translateCore(resolvedLocale, 'Pacote .momai-docs inválido.'))
-    const parsed = JSON.parse(strFromU8(files['project.json'])) as {
-      project: ProjectRecord
-      sources?: SourceRecord[]
-      artifacts?: ArtifactRecord[]
-      brandKit?: BrandKit | null
+    const tr = (text: string, vars?: Record<string, string | number>) => translateCore(resolvedLocale, text, vars)
+    const invalidMessage = tr('Pacote .momai-docs inválido.')
+    if (typeof bundleBase64 !== 'string' || !bundleBase64.trim()) throw new Error(invalidMessage)
+
+    let zipBytes: Buffer
+    try {
+      zipBytes = decodeBase64WithLimit(bundleBase64, MAX_BUNDLE_ZIP_BYTES, invalidMessage)
+    } catch {
+      throw new Error(invalidMessage)
     }
-    const newId = `proj-${randomUUID().slice(0, 8)}`
-    const proj: ProjectRecord = { ...parsed.project, id: newId, updatedAt: Date.now() }
-    await this.bridge.collections.upsert('projects', proj as unknown as Record<string, unknown>)
-    if (parsed.brandKit) {
-      await saveBrandKit(this.bridge, { ...parsed.brandKit, projectId: newId, id: `brand-${randomUUID().slice(0, 8)}` })
+
+    let files: Record<string, Uint8Array>
+    try {
+      files = boundedUnzipSync(zipBytes, BUNDLE_ZIP_LIMITS, invalidMessage)
+    } catch {
+      throw new Error(invalidMessage)
     }
-    return proj
+    if (!files['project.json']) throw new Error(invalidMessage)
+
+    let rawParsed: unknown
+    try {
+      rawParsed = JSON.parse(strFromU8(files['project.json']))
+    } catch {
+      throw new Error(invalidMessage)
+    }
+    const schema =
+      rawParsed && typeof rawParsed === 'object'
+        ? (rawParsed as Record<string, unknown>).schema
+        : undefined
+    if (schema !== BUNDLE_SCHEMA_V1 && schema !== BUNDLE_SCHEMA_V2) {
+      throw new Error(invalidMessage)
+    }
+
+    let bundle: any
+    if (schema === BUNDLE_SCHEMA_V2) {
+      const parsed = bundleV2Schema.safeParse(rawParsed)
+      if (!parsed.success) throw new Error(invalidMessage)
+      bundle = parsed.data
+    } else {
+      const parsed = bundleV1Schema.safeParse(rawParsed)
+      if (!parsed.success) throw new Error(invalidMessage)
+      bundle = parsed.data
+    }
+
+    const now = Date.now()
+    const newProjectId = `proj-${randomUUID().slice(0, 8)}`
+    const rawProject = stripRowMeta((bundle.project || {}) as Record<string, any>)
+
+    let savedBrandKit: BrandKit | null = null
+    if (bundle.brandKit) {
+      const rawKit = stripRowMeta(bundle.brandKit as Record<string, any>)
+      const defaults = createDefaultBrandKit(newProjectId, String(rawKit.institutionName || rawKit.name || ''), resolvedLocale)
+      savedBrandKit = await saveBrandKit(this.bridge, {
+        ...defaults,
+        ...rawKit,
+        id: `brand-${randomUUID().slice(0, 8)}`,
+        projectId: newProjectId,
+        name: typeof rawKit.name === 'string' && rawKit.name ? rawKit.name : defaults.name,
+        institutionName:
+          typeof rawKit.institutionName === 'string' ? rawKit.institutionName : defaults.institutionName,
+        primaryColor: typeof rawKit.primaryColor === 'string' ? rawKit.primaryColor : '',
+        secondaryColor: typeof rawKit.secondaryColor === 'string' ? rawKit.secondaryColor : '',
+        accentColor: typeof rawKit.accentColor === 'string' ? rawKit.accentColor : '',
+        headingFont: typeof rawKit.headingFont === 'string' ? rawKit.headingFont : '',
+        bodyFont: typeof rawKit.bodyFont === 'string' ? rawKit.bodyFont : '',
+        updatedAt: now
+      })
+    }
+
+    const project: ProjectRecord = {
+      ...(rawProject as any),
+      id: newProjectId,
+      name: typeof rawProject.name === 'string' && rawProject.name ? rawProject.name : defaultProjectName(resolvedLocale),
+      description: typeof rawProject.description === 'string' ? rawProject.description : '',
+      profile: (rawProject.profile as UserProfile) || 'general',
+      groundingMode:
+        rawProject.groundingMode === 'sources_plus_general' ? 'sources_plus_general' : 'sources_only',
+      archived: Boolean(rawProject.archived),
+      brandKitId: savedBrandKit ? savedBrandKit.id : null,
+      createdAt: typeof rawProject.createdAt === 'number' ? rawProject.createdAt : now,
+      updatedAt: now
+    }
+
+    // Remap source ids first so chunks/artifact citations can reference them.
+    const sourceIdMap = new Map<string, string>()
+    const sourceTitleMap = new Map<string, string>()
+    const mappedSourcesBase: any[] = []
+    for (const rawSource of Array.isArray(bundle.sources) ? bundle.sources : []) {
+      const source = stripRowMeta(rawSource as Record<string, any>)
+      const oldSourceId = String(source.id)
+      const newSourceId = `src-${randomUUID().slice(0, 8)}`
+      sourceIdMap.set(oldSourceId, newSourceId)
+      sourceTitleMap.set(oldSourceId, String(source.title || ''))
+      const extractedImages = Array.isArray(source.extractedImages)
+        ? source.extractedImages.map((image: any) => {
+            const nextImage = { ...(image || {}), sourceId: newSourceId }
+            if (typeof nextImage.relativePath === 'string') {
+              const oldSourcePrefix = `sources/${rawProject.id}/${oldSourceId}/`
+              if (nextImage.relativePath.startsWith(oldSourcePrefix)) {
+                nextImage.relativePath = `sources/${newProjectId}/${newSourceId}/${nextImage.relativePath.slice(oldSourcePrefix.length)}`
+              }
+            }
+            return nextImage
+          })
+        : undefined
+      mappedSourcesBase.push({
+        ...source,
+        id: newSourceId,
+        projectId: newProjectId,
+        kind: source.kind,
+        title: String(source.title || ''),
+        status: source.status || 'ready',
+        pinned: Boolean(source.pinned),
+        active: source.active !== false,
+        contentHash: typeof source.contentHash === 'string' ? source.contentHash : '',
+        totalChars: Number(source.totalChars || 0),
+        totalChunks: Number(source.totalChunks || 0),
+        summary: typeof source.summary === 'string' ? source.summary : '',
+        ...(extractedImages ? { extractedImages } : {}),
+        createdAt: typeof source.createdAt === 'number' ? source.createdAt : now,
+        updatedAt: typeof source.updatedAt === 'number' ? source.updatedAt : now
+      })
+    }
+
+    const chunkCountBySource = new Map<string, number>()
+    const chunkIdSeen = new Set<string>()
+    const mappedChunks: SourceChunkRecord[] = []
+    for (const rawChunk of Array.isArray(bundle.chunks) ? bundle.chunks : []) {
+      const chunk = stripRowMeta(rawChunk as Record<string, any>)
+      const oldSourceId = String(chunk.sourceId || '')
+      const newSourceId = sourceIdMap.get(oldSourceId)
+      if (!newSourceId) continue
+      const chunkIndex = Number.isFinite(Number(chunk.chunkIndex)) ? Number(chunk.chunkIndex) : 0
+      let chunkId = `${newSourceId}#${chunkIndex}`
+      if (chunkIdSeen.has(chunkId)) {
+        let suffix = 1
+        while (chunkIdSeen.has(`${chunkId}-${suffix}`)) suffix += 1
+        chunkId = `${chunkId}-${suffix}`
+      }
+      chunkIdSeen.add(chunkId)
+      mappedChunks.push({
+        ...(chunk as any),
+        id: chunkId,
+        projectId: newProjectId,
+        sourceId: newSourceId,
+        sourceTitle:
+          typeof chunk.sourceTitle === 'string' && chunk.sourceTitle
+            ? chunk.sourceTitle
+            : sourceTitleMap.get(oldSourceId) || '',
+        chunkIndex,
+        pageOrSlide: typeof chunk.pageOrSlide === 'string' ? chunk.pageOrSlide : '',
+        sectionTitle: typeof chunk.sectionTitle === 'string' ? chunk.sectionTitle : '',
+        text: String(chunk.text || ''),
+        contentHash: typeof chunk.contentHash === 'string' ? chunk.contentHash : ''
+      })
+      chunkCountBySource.set(newSourceId, (chunkCountBySource.get(newSourceId) || 0) + 1)
+    }
+    for (const source of mappedSourcesBase) {
+      source.totalChunks = chunkCountBySource.get(source.id) || 0
+    }
+
+    const artifactIdMap = new Map<string, string>()
+    const mappedArtifacts: ArtifactRecord[] = []
+    for (const rawArtifact of Array.isArray(bundle.artifacts) ? bundle.artifacts : []) {
+      const artifact = stripRowMeta(rawArtifact as Record<string, any>)
+      const oldArtifactId = String(artifact.id)
+      const newArtifactId = `art-${randomUUID().slice(0, 8)}`
+      artifactIdMap.set(oldArtifactId, newArtifactId)
+      mappedArtifacts.push({
+        id: newArtifactId,
+        projectId: newProjectId,
+        toolId: artifact.toolId as ToolId,
+        templateId: typeof artifact.templateId === 'string' ? artifact.templateId : '',
+        title: String(artifact.title || ''),
+        summary: typeof artifact.summary === 'string' ? artifact.summary : '',
+        status: artifact.status === 'draft' || artifact.status === 'error' ? artifact.status : 'ready',
+        currentVersion: Number.isFinite(Number(artifact.currentVersion)) ? Number(artifact.currentVersion) : 1,
+        groundingMode:
+          artifact.groundingMode === 'sources_plus_general' ? 'sources_plus_general' : 'sources_only',
+        providerUsed: typeof artifact.providerUsed === 'string' ? artifact.providerUsed : '',
+        modelUsed: typeof artifact.modelUsed === 'string' ? artifact.modelUsed : '',
+        structuredData: this.remapStructuredDataCitations(artifact.structuredData, sourceIdMap),
+        citations: this.remapCitationList(artifact.citations, sourceIdMap),
+        previewSvgs: Array.isArray(artifact.previewSvgs) ? artifact.previewSvgs.map(String) : [],
+        exportFiles: this.remapExportFiles(artifact.exportFiles, oldArtifactId, newArtifactId),
+        qaReport:
+          artifact.qaReport || {
+            passed: true,
+            checkedAt: now,
+            pagesOrSlidesChecked: 1,
+            issues: [],
+            repairsApplied: 0
+          },
+        createdAt: typeof artifact.createdAt === 'number' ? artifact.createdAt : now,
+        updatedAt: now
+      })
+    }
+
+    const mappedVersions: ArtifactVersionRecord[] = []
+    const versionIdSeen = new Set<string>()
+    for (const rawVersion of Array.isArray(bundle.artifactVersions) ? bundle.artifactVersions : []) {
+      const version = stripRowMeta(rawVersion as Record<string, any>)
+      const oldArtifactId = String(version.artifactId || '')
+      const newArtifactId = artifactIdMap.get(oldArtifactId)
+      if (!newArtifactId) continue
+      const versionNumber = Number.isFinite(Number(version.versionNumber))
+        ? Number(version.versionNumber)
+        : 1
+      let versionId = `${newArtifactId}-v${versionNumber}`
+      if (versionIdSeen.has(versionId)) {
+        let suffix = 1
+        while (versionIdSeen.has(`${versionId}-${suffix}`)) suffix += 1
+        versionId = `${versionId}-${suffix}`
+      }
+      versionIdSeen.add(versionId)
+      mappedVersions.push({
+        id: versionId,
+        artifactId: newArtifactId,
+        versionNumber,
+        instruction: typeof version.instruction === 'string' ? version.instruction : undefined,
+        structuredData: this.remapStructuredDataCitations(version.structuredData, sourceIdMap),
+        citations: this.remapCitationList(version.citations, sourceIdMap),
+        previewSvgs: Array.isArray(version.previewSvgs) ? version.previewSvgs.map(String) : [],
+        exportFiles: this.remapExportFiles(version.exportFiles, oldArtifactId, newArtifactId),
+        qaReport:
+          version.qaReport || {
+            passed: true,
+            checkedAt: now,
+            pagesOrSlidesChecked: 1,
+            issues: [],
+            repairsApplied: 0
+          },
+        createdAt: typeof version.createdAt === 'number' ? version.createdAt : now
+      })
+    }
+
+    await this.bridge.collections.upsert('projects', project as unknown as Record<string, unknown>)
+    for (const source of mappedSourcesBase) {
+      await this.bridge.collections.upsert('sources', source as Record<string, unknown>)
+    }
+    if (mappedChunks.length > 0) {
+      await this.bridge.collections.upsertMany(
+        'chunks',
+        mappedChunks as unknown as Array<Record<string, unknown>>
+      )
+    }
+    for (const artifact of mappedArtifacts) {
+      await this.bridge.collections.upsert('artifacts', artifact as unknown as Record<string, unknown>)
+    }
+    for (const version of mappedVersions) {
+      await this.bridge.collections.upsert('artifact_versions', version as unknown as Record<string, unknown>)
+    }
+    return project
   }
 }
