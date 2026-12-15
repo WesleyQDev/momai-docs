@@ -197,8 +197,65 @@ function formatSrtTime(ms: number): string {
   return `${h}:${m}:${sec},${rem}`
 }
 
+export const TTS_CACHE_TTL_MS = 90 * 24 * 60 * 60 * 1000
+export const TTS_CACHE_MAX_ENTRIES_PER_PROJECT = 100
+
+function ttsCacheTimestamp(row: any): number {
+  const ts = Number(row?.createdAt ?? row?.updatedAt ?? 0)
+  return Number.isFinite(ts) ? ts : 0
+}
+
+function isFreshTtsCacheEntry(row: any, now = Date.now()): boolean {
+  const ts = ttsCacheTimestamp(row)
+  return ts > 0 && now - ts <= TTS_CACHE_TTL_MS
+}
+
+/**
+ * Removes expired and excess TTS cache rows for a project. The cache stores
+ * base64 audio, so it must stay bounded and scoped to a single project.
+ */
+export async function pruneTtsCache(
+  bridge: HostBridge,
+  projectId: string,
+  now = Date.now()
+): Promise<number> {
+  let removed = 0
+  try {
+    const rows = (await bridge.collections.list('tts_cache', {
+      where: { projectId },
+      limit: 1000
+    })) as any[]
+    const expired = rows.filter((row) => {
+      const ts = ttsCacheTimestamp(row)
+      return ts <= 0 || now - ts > TTS_CACHE_TTL_MS
+    })
+    for (const row of expired) {
+      if (row?._rowId !== undefined) {
+        await bridge.collections.remove('tts_cache', row._rowId).catch(() => {})
+        removed += 1
+      }
+    }
+    const expiredSet = new Set(expired)
+    const remaining = rows.filter((row) => !expiredSet.has(row))
+    if (remaining.length > TTS_CACHE_MAX_ENTRIES_PER_PROJECT) {
+      remaining.sort((a, b) => ttsCacheTimestamp(a) - ttsCacheTimestamp(b))
+      const excess = remaining.slice(0, remaining.length - TTS_CACHE_MAX_ENTRIES_PER_PROJECT)
+      for (const row of excess) {
+        if (row?._rowId !== undefined) {
+          await bridge.collections.remove('tts_cache', row._rowId).catch(() => {})
+          removed += 1
+        }
+      }
+    }
+  } catch {
+    // Cache maintenance must never fail podcast rendering.
+  }
+  return removed
+}
+
 export async function renderPodcastArtifact(opts: {
   bridge: HostBridge
+  projectId?: string
   tts?: PodcastTtsClient
   title: string
   turns: PodcastTurn[]
@@ -217,6 +274,8 @@ export async function renderPodcastArtifact(opts: {
   const config = await tts.getConfig()
   const voices = await tts.listVoices(config.engine)
   const pair = selectDynamicVoicePair(voices, opts.locale || 'pt-BR', opts.voiceA, opts.voiceB)
+  const cacheProjectId = opts.projectId ? String(opts.projectId) : ''
+  await pruneTtsCache(opts.bridge, cacheProjectId)
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'momai-podcast-'))
   const segmentPaths: string[] = []
@@ -230,18 +289,24 @@ export async function renderPodcastArtifact(opts: {
       const spokenText = normalizeTtsNarration(turn.text) || turn.text
       const voice = turn.speaker === 'hostB' ? pair.voiceB : pair.voiceA
       const cacheKey = createHash('sha256')
-        .update(`${config.engine}:${voice}:${config.speed}:${spokenText}`)
+        .update(`${cacheProjectId}:${config.engine}:${voice}:${config.speed}:${spokenText}`)
         .digest('hex')
 
       let audioBuf: Buffer
       let mimeType = 'audio/mpeg'
       const cached = await opts.bridge.collections
-        .list('tts_cache', { where: { cacheKey }, limit: 1 })
+        .list('tts_cache', { where: { projectId: cacheProjectId, cacheKey }, limit: 1 })
         .catch(() => [])
+      const cachedRow = cached[0]
+      const cachedFresh = cachedRow && isFreshTtsCacheEntry(cachedRow)
 
-      if (cached[0]?.audioBase64) {
-        audioBuf = Buffer.from(String(cached[0].audioBase64), 'base64')
-        mimeType = String(cached[0].mimeType || 'audio/mpeg')
+      if (cachedRow && !cachedFresh && cachedRow._rowId !== undefined) {
+        await opts.bridge.collections.remove('tts_cache', cachedRow._rowId).catch(() => {})
+      }
+
+      if (cachedFresh && cachedRow.audioBase64) {
+        audioBuf = Buffer.from(String(cachedRow.audioBase64), 'base64')
+        mimeType = String(cachedRow.mimeType || 'audio/mpeg')
       } else {
         const res = await tts.synthesize({
           text: spokenText,
@@ -253,13 +318,16 @@ export async function renderPodcastArtifact(opts: {
         mimeType = res.mimeType || 'audio/mpeg'
         await opts.bridge.collections
           .upsert('tts_cache', {
+            projectId: cacheProjectId,
             cacheKey,
             voice,
             engine: config.engine,
             mimeType,
-            audioBase64: res.audioBase64
+            audioBase64: res.audioBase64,
+            createdAt: Date.now()
           })
           .catch(() => {})
+        await pruneTtsCache(opts.bridge, cacheProjectId)
       }
 
       const ext = mimeType.includes('wav') ? 'wav' : 'mp3'
