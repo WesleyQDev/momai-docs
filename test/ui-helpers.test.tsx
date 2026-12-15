@@ -1,0 +1,256 @@
+// @vitest-environment jsdom
+import React from 'react'
+import { render, act, cleanup } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { sanitizeSvgMarkup, sanitizeSvgColorToken, isSafeSvgColorToken } from '../src/ui/shared/safe-svg'
+import { decodeBase64ToBlob, decodeBase64ToBytes } from '../src/ui/shared/base64'
+import { resolveOverlayRoot } from '../src/ui/shared/overlay-root'
+import {
+  FILE_INTAKE_POLICIES,
+  formatFileIntakeError,
+  validateFileForIntake
+} from '../src/ui/shared/file-intake'
+import { unwrapApiResponse } from '../src/ui/shared/api-response'
+import {
+  ACTIVE_GENERATIONS_STORAGE_KEY,
+  activeGenerationsForProject,
+  latestActiveGenerationForProject,
+  readActiveGenerations,
+  removeActiveGeneration,
+  writeActiveGeneration
+} from '../src/ui/shared/active-generations'
+import { ModalShell } from '../src/ui/shared/ModalShell'
+
+afterEach(() => {
+  cleanup()
+  document.body.innerHTML = ''
+})
+
+describe('safe SVG sanitizer', () => {
+  it('strips scripts, foreignObject, event handlers, javascript URLs and dangerous styles', () => {
+    const malicious = [
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">',
+      '<script>alert(1)</script>',
+      '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><img src="x" onerror="alert(1)"/></div></foreignObject>',
+      '<rect width="10" height="10" fill="#ffffff" stroke="#123456" onclick="alert(2)" onmouseover="alert(3)" style="background:url(javascript:alert(1));fill:red"/>',
+      '<a href="javascript:alert(4)"><text x="1" y="1">hi</text></a>',
+      '<image href="data:image/svg+xml;base64,PHN2Zz4=" />',
+      '<rect fill="url(javascript:alert(5))" stroke="not a token !"/>',
+      '</svg>'
+    ].join('')
+    const clean = sanitizeSvgMarkup(malicious)
+    expect(clean).not.toMatch(/script/i)
+    expect(clean).not.toMatch(/foreignObject/i)
+    expect(clean).not.toMatch(/onload|onclick|onmouseover|onerror/i)
+    expect(clean).not.toMatch(/javascript:/i)
+    expect(clean).not.toMatch(/data:image\/svg\+xml/i)
+    expect(clean).not.toMatch(/<a[^>]*href/i)
+    expect(clean).toContain('<rect')
+    expect(clean).toContain('fill="#ffffff"')
+    expect(clean).toContain('stroke="#123456"')
+    expect(clean).toContain('>hi</text>')
+  })
+
+  it('preserves safe SVG previews and rejects malformed XML or non-svg roots', () => {
+    const safe =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#112233"/><text x="1" y="5" font-family="Inter, sans-serif">ok</text></svg>'
+    const clean = sanitizeSvgMarkup(safe)
+    expect(clean).toContain('<svg')
+    expect(clean).toContain('fill="#112233"')
+    expect(clean).toContain('font-family="Inter, sans-serif"')
+    expect(sanitizeSvgMarkup('<div>not svg</div>')).toBe('')
+    expect(sanitizeSvgMarkup('<svg><broken></svg>')).toBe('')
+  })
+
+  it('validates color tokens', () => {
+    expect(isSafeSvgColorToken('#0EA5E9')).toBe(true)
+    expect(isSafeSvgColorToken('rgb(255, 255, 255)')).toBe(true)
+    expect(isSafeSvgColorToken('url(#gradient)')).toBe(true)
+    expect(isSafeSvgColorToken('url(javascript:alert(1))')).toBe(false)
+    expect(isSafeSvgColorToken('red;background:url(x)')).toBe(false)
+    expect(sanitizeSvgColorToken('bad value', '#000000')).toBe('#000000')
+  })
+})
+
+describe('base64 decode helper', () => {
+  it('decodes plain and data-url base64 in chunks', async () => {
+    const text = 'Hello world'
+    const encoded = btoa(text)
+    const bytes = await decodeBase64ToBytes(encoded)
+    expect(new TextDecoder().decode(bytes)).toBe(text)
+    const blob = await decodeBase64ToBlob(`data:video/mp4;base64,${encoded}`)
+    expect(blob.type).toBe('video/mp4')
+    expect(blob.size).toBe(text.length)
+    expect(await decodeBase64ToBytes('')).toEqual(new Uint8Array(0))
+  })
+})
+
+describe('overlay root helper', () => {
+  it('uses the host overlay root when available and falls back to body', () => {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    expect(resolveOverlayRoot({ ui: { overlayRoot: () => root } })).toBe(root)
+    expect(resolveOverlayRoot({ ui: { overlayRoot: () => null } })).toBe(document.body)
+    expect(
+      resolveOverlayRoot({
+        ui: {
+          overlayRoot: () => {
+            throw new Error('boom')
+          }
+        }
+      })
+    ).toBe(document.body)
+    expect(resolveOverlayRoot(null)).toBe(document.body)
+  })
+})
+
+describe('file intake validation', () => {
+  const tr = (text: string, vars?: Record<string, string | number>) =>
+    Object.entries(vars || {}).reduce((acc, [key, value]) => acc.replace(`{${key}}`, String(value)), text)
+
+  it('rejects oversized and unsupported files before base64 conversion', () => {
+    const huge = validateFileForIntake(
+      { name: 'big.pdf', type: 'application/pdf', size: FILE_INTAKE_POLICIES.brandDocument.maxBytes + 1 },
+      FILE_INTAKE_POLICIES.brandDocument
+    )
+    expect(huge?.code).toBe('too_large')
+    expect(formatFileIntakeError(huge, tr)).toContain('MB')
+
+    const wrongType = validateFileForIntake(
+      { name: 'script.exe', type: 'application/octet-stream', size: 10 },
+      FILE_INTAKE_POLICIES.brandDocument
+    )
+    expect(wrongType?.code).toBe('unsupported_type')
+    expect(formatFileIntakeError(wrongType, tr)).toContain('script.exe')
+
+    expect(
+      validateFileForIntake(
+        { name: 'doc.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 10 },
+        FILE_INTAKE_POLICIES.brandDocument
+      )
+    ).toBeNull()
+    expect(
+      validateFileForIntake(
+        { name: 'photo.png', type: 'image/png', size: 10 },
+        FILE_INTAKE_POLICIES.brandImage
+      )
+    ).toBeNull()
+  })
+})
+
+describe('api response unwrapping', () => {
+  it('accepts both res.ok and res.data.ok envelopes and respects failures', () => {
+    expect(unwrapApiResponse({ ok: true, data: { project: { id: 'p1' } } })).toMatchObject({
+      ok: true,
+      data: { project: { id: 'p1' } }
+    })
+    expect(unwrapApiResponse({ ok: true, data: { ok: true, artifact: { id: 'a1' } } })).toMatchObject({
+      ok: true,
+      data: { artifact: { id: 'a1' } }
+    })
+    expect(unwrapApiResponse({ data: { ok: true, base64: 'abc' } })).toMatchObject({ ok: true, data: { base64: 'abc' } })
+    expect(unwrapApiResponse({ ok: true, data: { ok: false, error: 'nope' } })).toMatchObject({
+      ok: false,
+      error: 'nope'
+    })
+    expect(unwrapApiResponse({ ok: false, data: { error: 'bad' } })).toMatchObject({ ok: false, error: 'bad' })
+    expect(unwrapApiResponse(null)).toMatchObject({ ok: false })
+  })
+})
+
+describe('active generation session tracking', () => {
+  function createStorage(): Storage {
+    const map = new Map<string, string>()
+    return {
+      get length() {
+        return map.size
+      },
+      clear() {
+        map.clear()
+      },
+      getItem(key: string) {
+        return map.has(key) ? map.get(key)! : null
+      },
+      key(index: number) {
+        return Array.from(map.keys())[index] ?? null
+      },
+      removeItem(key: string) {
+        map.delete(key)
+      },
+      setItem(key: string, value: string) {
+        map.set(key, value)
+      }
+    }
+  }
+
+  it('keeps concurrent request ids isolated when one finishes', () => {
+    const storage = createStorage()
+    writeActiveGeneration(storage, { projectId: 'p1', requestId: 'r1', toolId: 'report', startedAt: 100 })
+    writeActiveGeneration(storage, { projectId: 'p1', requestId: 'r2', toolId: 'pptx', startedAt: 200 })
+    writeActiveGeneration(storage, { projectId: 'p2', requestId: 'r3', toolId: 'report', startedAt: 300 })
+    expect(Object.keys(readActiveGenerations(storage)).sort()).toEqual(['r1', 'r2', 'r3'])
+    expect(latestActiveGenerationForProject(storage, 'p1')?.requestId).toBe('r2')
+    expect(activeGenerationsForProject(storage, 'p1')).toHaveLength(2)
+
+    removeActiveGeneration(storage, 'r1')
+    expect(Object.keys(readActiveGenerations(storage)).sort()).toEqual(['r2', 'r3'])
+    removeActiveGeneration(storage, 'r2')
+    removeActiveGeneration(storage, 'r3')
+    expect(storage.getItem(ACTIVE_GENERATIONS_STORAGE_KEY)).toBeNull()
+  })
+
+  it('reads legacy single-entry payloads', () => {
+    const storage = createStorage()
+    storage.setItem(
+      ACTIVE_GENERATIONS_STORAGE_KEY,
+      JSON.stringify({ projectId: 'p1', requestId: 'old', toolId: 'report', startedAt: 10 })
+    )
+    expect(readActiveGenerations(storage).old?.projectId).toBe('p1')
+  })
+})
+
+describe('ModalShell', () => {
+  it('portals into the provided root with dialog semantics and closes on Escape', () => {
+    const hostRoot = document.createElement('div')
+    document.body.appendChild(hostRoot)
+    const onClose = vi.fn()
+    render(
+      <ModalShell onClose={onClose} labelledBy="test-dialog-title" portalRoot={hostRoot}>
+        <h3 id="test-dialog-title">Test dialog</h3>
+        <button type="button">Action</button>
+      </ModalShell>
+    )
+    const dialog = hostRoot.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.getAttribute('aria-modal')).toBe('true')
+    expect(dialog?.getAttribute('aria-labelledby')).toBe('test-dialog-title')
+    expect(document.body.querySelector('[role="dialog"]')).toBe(dialog)
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('only lets Escape close the topmost stacked modal', () => {
+    const hostRoot = document.createElement('div')
+    document.body.appendChild(hostRoot)
+    const onCloseBottom = vi.fn()
+    const onCloseTop = vi.fn()
+    render(
+      <>
+        <ModalShell onClose={onCloseBottom} labelledBy="bottom-title" portalRoot={hostRoot}>
+          <h3 id="bottom-title">Bottom</h3>
+        </ModalShell>
+        <ModalShell onClose={onCloseTop} labelledBy="top-title" portalRoot={hostRoot}>
+          <h3 id="top-title">Top</h3>
+        </ModalShell>
+      </>
+    )
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(onCloseTop).toHaveBeenCalledTimes(1)
+    expect(onCloseBottom).not.toHaveBeenCalled()
+  })
+})

@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { isUntitledProject } from '../../core/i18n'
 import { IconCheck, IconChevronLeft, IconChevronRight, IconFileText, IconSparkles, IconUpload } from '../icons'
 import { useDocsI18n } from '../i18n'
+import { sanitizeSvgMarkup } from './safe-svg'
 import {
   buildTemplatePreviewPages,
   type PreviewableTemplate,
@@ -15,7 +17,6 @@ interface StyleCarouselSelectorProps {
   onChange: (templateId: string) => void
   brandKit?: PreviewBrandKit | null
   letterheadFileName?: string | null
-  overlayRoot?: HTMLElement | null
   onEditBrandKit?: () => void
 }
 
@@ -26,7 +27,6 @@ export function StyleCarouselSelector({
   onChange,
   brandKit,
   letterheadFileName,
-  overlayRoot,
   onEditBrandKit
 }: StyleCarouselSelectorProps) {
   const { t, locale } = useDocsI18n()
@@ -46,19 +46,6 @@ export function StyleCarouselSelector({
   }, [])
 
   useEffect(() => {
-    if (!previewTarget) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        setPreviewTarget(null)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [previewTarget])
-
-  useEffect(() => {
     syncScrollState()
     const onResize = () => syncScrollState()
     window.addEventListener('resize', onResize)
@@ -69,22 +56,29 @@ export function StyleCarouselSelector({
     trackRef.current?.scrollBy({ left: delta, behavior: 'smooth' })
   }
 
-  const safeBrandInst =
-    brandKit?.institutionName &&
-      brandKit.institutionName !== 'Projeto sem título' &&
-      brandKit.institutionName !== 'Novo Projeto' &&
-      brandKit.institutionName !== t('Projeto sem título') &&
-      brandKit.institutionName !== t('Novo Projeto')
-      ? brandKit.institutionName
-      : ''
+  const templateThumbs = useMemo(
+    () =>
+      templates.map((tpl) => ({
+        tpl,
+        svg: sanitizeSvgMarkup(buildTemplatePreviewPages(tpl, toolId, brandKit, false, locale).pages[0]?.svg || '')
+      })),
+    [templates, toolId, brandKit, locale]
+  )
 
-  const brandTemplate: PreviewableTemplate = {
-    ...(templates[0] || { id: 'default', name: t('Usar meu documento') }),
-    id: '__brand__',
-    name: letterheadFileName || safeBrandInst || t('Usar meu documento'),
-    description: t('Usa sua identidade visual (cores, fontes, logo e cabeçalho) com liberdade criativa no layout.'),
-    category: t('timbre')
-  }
+  const rawBrandInst = brandKit?.institutionName || ''
+  const safeBrandInst =
+    rawBrandInst && !isUntitledProject(rawBrandInst, locale) ? rawBrandInst : ''
+
+  const brandTemplate: PreviewableTemplate = useMemo(
+    () => ({
+      ...(templates[0] || { id: 'default', name: t('Usar meu documento') }),
+      id: '__brand__',
+      name: letterheadFileName || safeBrandInst || t('Usar meu documento'),
+      description: t('Usa sua identidade visual (cores, fontes, logo e cabeçalho) com liberdade criativa no layout.'),
+      category: t('timbre')
+    }),
+    [templates, letterheadFileName, safeBrandInst, t]
+  )
 
   const activeLabel =
     value === ''
@@ -106,6 +100,7 @@ export function StyleCarouselSelector({
             type="button"
             onClick={() => scrollBy(-320)}
             title={t('Rolar para esquerda')}
+            aria-label={t('Rolar para esquerda')}
             style={{ top: 54 }}
             className="absolute left-1.5 -translate-y-1/2 z-20 p-2 rounded-full border border-border/60 bg-card/90 text-text shadow-glass-sm backdrop-blur-md transition-all opacity-95 hover:bg-card hover:border-accent cursor-pointer"
           >
@@ -185,9 +180,8 @@ export function StyleCarouselSelector({
           </button>
 
           {/* 3. Visual template cards */}
-          {templates.map((tpl) => {
+          {templateThumbs.map(({ tpl, svg }) => {
             const isSel = value === tpl.id
-            const thumb = buildTemplatePreviewPages(tpl, toolId, brandKit, false, locale).pages[0]
             return (
               <button
                 key={tpl.id}
@@ -206,7 +200,7 @@ export function StyleCarouselSelector({
                 >
                   <div
                     className="w-full h-full pointer-events-none [&>svg]:w-full [&>svg]:h-full [&>svg]:block"
-                    dangerouslySetInnerHTML={{ __html: thumb.svg }}
+                    dangerouslySetInnerHTML={{ __html: svg }}
                   />
                   {isSel && (
                     <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-accent text-bg flex items-center justify-center shadow-sm">
@@ -227,6 +221,7 @@ export function StyleCarouselSelector({
             type="button"
             onClick={() => scrollBy(320)}
             title={t('Rolar para direita')}
+            aria-label={t('Rolar para direita')}
             style={{ top: 54 }}
             className="absolute right-1.5 -translate-y-1/2 z-20 p-2 rounded-full border border-border/60 bg-card/90 text-text shadow-glass-sm backdrop-blur-md transition-all opacity-95 hover:bg-card hover:border-accent cursor-pointer"
           >

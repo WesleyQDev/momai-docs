@@ -1,5 +1,4 @@
 export const DOCS_LAYOUT_CSS = `
-@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 .mdocs-root {
   position: relative;
   height: 100%;
@@ -9,7 +8,11 @@ export const DOCS_LAYOUT_CSS = `
   overflow: hidden;
   background: rgb(var(--bg-main));
   color: rgb(var(--text-primary));
-  font-family: Inter, "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", system-ui, sans-serif;
+  font-family: Inter, "Segoe UI", system-ui, "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+}
+:is(.mdocs-root, .mdocs-modal-backdrop, .mdocs-config-backdrop, .mdocs-preview-backdrop) :is(button, a, input, select, textarea, [role="button"], [role="dialog"], [tabindex]):focus-visible {
+  outline: 2px solid rgb(var(--accent)) !important;
+  outline-offset: 2px !important;
 }
 .mdocs-emoji {
   font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
@@ -401,13 +404,13 @@ export const DOCS_LAYOUT_CSS = `
   }
 }
 .mdocs-demo-marketing {
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
 }
 .mdocs-demo-marketing .mdocs-model-card {
   min-height: 184px;
 }
 .mdocs-demo-display {
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
   letter-spacing: -0.028em;
   line-height: 1.15;
 }
@@ -420,7 +423,7 @@ export const DOCS_LAYOUT_CSS = `
   line-height: 1.14;
 }
 .mdocs-demo-brand-title {
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
   font-size: clamp(1rem, 1.45vw, 1.25rem);
   letter-spacing: -0.022em;
   line-height: 1.2;
@@ -477,7 +480,7 @@ export const DOCS_LAYOUT_CSS = `
   color: transparent;
 }
 .mdocs-demo-serif-em {
-  font-family: 'Instrument Serif', Georgia, serif;
+  font-family: Georgia, "Times New Roman", serif;
   font-style: italic;
   font-weight: 400;
   font-size: 1.18em;
@@ -520,7 +523,7 @@ export const DOCS_LAYOUT_CSS = `
   background-color: #C4D7FA;
   border: 1px solid #AEC7F7;
   color: #1E3A8A;
-  font-family: 'Instrument Serif', Georgia, serif;
+  font-family: Georgia, "Times New Roman", serif;
   font-style: italic;
   font-weight: 700;
   font-size: 0.88rem;
