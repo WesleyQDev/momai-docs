@@ -69,7 +69,7 @@
   "backgroundScript": "dist/runtime.js",
   "permissions": ["network"],
   "storage": {
-    "description": "Estado local da demonstração de Ofícios e Cartas (1 página).",
+    "description": "Estado local da demonstração de Ofícios e Cartas (1 página): projeto, ofício/carta gerado e preferências da demo.",
     "locations": ["extension.db"]
   },
   "ui": {
@@ -88,70 +88,95 @@
   "tools": [
   {
     "name": "docs_route_projects",
-    "description": "Internal UI command (docs_route_projects).",
+    "description": "Internal UI command to list or open the demo project.",
     "parameters": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "action": { "type": "string", "enum": ["list", "open"] },
+        "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+      }
     },
     "permission": "allow",
     "uiOnly": true
   },
   {
     "name": "docs_project_manage",
-    "description": "Internal UI command (docs_project_manage).",
+    "description": "Internal UI command to list or open the demo project.",
     "parameters": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "action": { "type": "string", "enum": ["list", "open"] },
+        "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+      }
     },
     "permission": "allow",
     "uiOnly": true
   },
   {
     "name": "docs_templates_list",
-    "description": "Internal UI command (docs_templates_list).",
+    "description": "Internal UI command to list the demo Ofício/Carta templates.",
     "parameters": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "toolId": { "type": "string", "description": "Only oficio is available in the demo" },
+        "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+      }
     },
     "permission": "allow",
     "uiOnly": true
   },
   {
     "name": "docs_artifact_generate",
-    "description": "Internal UI command (docs_artifact_generate).",
+    "description": "Internal UI command to generate the single demo Ofício/Carta page.",
     "parameters": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "toolId": { "type": "string", "enum": ["oficio"] },
+        "instructions": { "type": "string", "maxLength": 1200 },
+        "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+      }
     },
     "permission": "allow",
     "uiOnly": true
   },
   {
     "name": "docs_route_artifacts",
-    "description": "Internal UI command (docs_route_artifacts).",
+    "description": "Internal UI command to read the demo artifact list.",
     "parameters": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "projectId": { "type": "string" },
+        "artifactId": { "type": "string" },
+        "requestId": { "type": "string" },
+        "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+      }
     },
     "permission": "allow",
     "uiOnly": true
   },
   {
     "name": "docs_artifact_export",
-    "description": "Internal UI command (docs_artifact_export).",
+    "description": "Internal UI command to export the demo artifact as PDF or DOCX.",
     "parameters": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "artifactId": { "type": "string" },
+        "format": { "type": "string", "enum": ["pdf", "docx"] },
+        "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+      }
     },
     "permission": "allow",
     "uiOnly": true
   },
   {
     "name": "docs_demo_chat",
-    "description": "Internal UI command (docs_demo_chat).",
+    "description": "Internal UI command for the restricted demo chat.",
     "parameters": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "message": { "type": "string", "maxLength": 400 },
+        "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+      }
     },
     "permission": "allow",
     "uiOnly": true

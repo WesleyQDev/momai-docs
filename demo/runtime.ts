@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createIpcDocsStorage } from '../storage-ipc.ts'
+import { createWorkerBootstrap, shouldStartWorkerEntry } from '../worker-bootstrap.ts'
 import { LLMGateway } from '../src/core/llm/llm-gateway.ts'
 import {
   clampOficioToSinglePage,
@@ -9,29 +10,73 @@ import {
 import {
   buildDeterministicDemoFallback,
   DEMO_CHAT_SYSTEM_PROMPT,
+  DEMO_GENERATE_MAX_CHARS,
   DEMO_GREETING_REPLY,
   DEMO_OUT_OF_SCOPE_REPLY,
-  evaluateDemoChatMessage
+  evaluateDemoChatMessage,
+  evaluateDemoGenerationInstruction
 } from './demo-chat-guard.ts'
 
-function safeSend(msg: unknown) {
-  try {
-    if (typeof process.send === 'function') process.send(msg)
-  } catch {}
+export interface DemoRuntimeStorage {
+  storage: {
+    get(key: string): Promise<any>
+    set(key: string, value: unknown, opts?: any): Promise<void>
+    delete?(key: string): Promise<void>
+  }
 }
 
-let storageResponseListener: ((msg: any) => void) | null = null
-const ipcBridge = createIpcDocsStorage({
-  send: (msg) => safeSend(msg),
-  onResponse: (fn) => {
-    storageResponseListener = fn
-  },
-  storageDir: process.env.MOMAI_EXTENSION_STORAGE_DIR || 'momai-docs-demo'
+export interface DemoLlmLike {
+  completeText(opts: any): Promise<any>
+}
+
+const worker = createWorkerBootstrap({
+  workerName: 'momai-docs-demo',
+  execute: (toolName, args) => execute(toolName, args || {}),
+  shouldStart: () => shouldStartWorkerEntry()
 })
+
+function createDefaultStorage(): DemoRuntimeStorage {
+  return createIpcDocsStorage({
+    send: worker.safeSend,
+    onResponse: worker.onStorageResponse,
+    storageDir: process.env.MOMAI_EXTENSION_STORAGE_DIR
+  })
+}
+
+let ipcBridge: DemoRuntimeStorage = createDefaultStorage()
+let llm: DemoLlmLike = new LLMGateway()
+
+export function __setDemoRuntimeDepsForTests(deps: {
+  storage?: DemoRuntimeStorage | null
+  llm?: DemoLlmLike | null
+}): void {
+  if ('storage' in deps) ipcBridge = deps.storage ?? createDefaultStorage()
+  if ('llm' in deps) llm = deps.llm ?? new LLMGateway()
+}
 
 const DEMO_PROJECT_ID = 'demo-oficio-project'
 const STORAGE_STATE_KEY = 'demo_state_v1'
-const llm = new LLMGateway()
+const DEMO_MAX_PENDING_MUTATIONS = 4
+
+let demoMutationChain: Promise<void> = Promise.resolve()
+let demoPendingMutations = 0
+
+function isDemoMutationQueueFull(): boolean {
+  return demoPendingMutations >= DEMO_MAX_PENDING_MUTATIONS
+}
+
+function serializeDemoMutation<T>(fn: () => Promise<T>): Promise<T> {
+  demoPendingMutations += 1
+  const run = demoMutationChain.then(fn, fn)
+  const tracked = run.finally(() => {
+    demoPendingMutations = Math.max(0, demoPendingMutations - 1)
+  })
+  demoMutationChain = tracked.then(
+    () => undefined,
+    () => undefined
+  )
+  return tracked
+}
 
 interface DemoStoredState {
   project: {
@@ -132,65 +177,91 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
         return { ok: false, error: 'demo_locked' }
       }
 
-      const state = await readState()
-      if (state.artifact) {
+      const rawInstructions = String(args.instructions || '')
+      const instructionGuard = evaluateDemoGenerationInstruction(rawInstructions)
+      if (!instructionGuard.allowed) {
+        if (instructionGuard.reason === 'empty') {
+          return { ok: false, error: 'Informe as instruções para gerar o ofício ou carta.' }
+        }
+        if (instructionGuard.reason === 'too_long') {
+          return {
+            ok: false,
+            error: 'demo_instruction_too_long',
+            message: `As instruções devem ter no máximo ${DEMO_GENERATE_MAX_CHARS} caracteres na demonstração.`
+          }
+        }
         return {
           ok: false,
-          error: 'demo_page_limit_reached',
-          message: 'A demonstração permite gerar 1 página de Ofício/Carta por usuário.'
+          error: 'demo_instruction_rejected',
+          message: 'As instruções contêm conteúdo não permitido na demonstração.'
+        }
+      }
+      const instructions = rawInstructions.trim()
+
+      if (isDemoMutationQueueFull()) {
+        return {
+          ok: false,
+          error: 'demo_busy',
+          message: 'A demonstração está ocupada. Tente novamente em instantes.'
         }
       }
 
-      const instructions = String(args.instructions || '').trim()
-      if (!instructions) {
-        return { ok: false, error: 'Informe as instruções para gerar o ofício ou carta.' }
-      }
-
-      let generated: Partial<OficioDemoData>
-      try {
-        const res = await llm.completeText({
-          system:
-            'Você redige Ofícios e Cartas formais em português brasileiro que caibam estritamente em 1 página A4. Responda apenas JSON válido com: institution, documentNumber, placeAndDate, recipientTitle, subject, paragraphs (array com no máximo 3 parágrafos curtos), closing, signerName.',
-          user: `Pedido do usuário: ${instructions}`,
-          format: 'json',
-          maxTokens: 900,
-          temperature: 0.3
-        })
-        const parsed = JSON.parse(String(res?.text || '{}'))
-        generated = parsed && typeof parsed === 'object' ? parsed : {}
-      } catch {
-        generated = {
-          documentNumber: 'Ofício nº 001/2026',
-          placeAndDate: 'Brasília, 2026',
-          recipientTitle: 'Ao Senhor(a) Destinatário(a)',
-          subject: instructions.slice(0, 90),
-          paragraphs: [instructions],
-          closing: 'Atenciosamente,',
-          signerName: 'Remetente'
+      return serializeDemoMutation(async () => {
+        const state = await readState()
+        if (state.artifact) {
+          return {
+            ok: false,
+            error: 'demo_page_limit_reached',
+            message: 'A demonstração permite gerar 1 página de Ofício/Carta por usuário.'
+          }
         }
-      }
 
-      const clamped = clampOficioToSinglePage(generated)
-      const rendered = await renderOficioDemoFiles(clamped)
-      const now = Date.now()
-      const artifact = {
-        id: `demo-art-${randomUUID().slice(0, 8)}`,
-        projectId: DEMO_PROJECT_ID,
-        toolId: 'oficio' as const,
-        title: clamped.subject || 'Ofício (Demo 1 página)',
-        pageCount: 1 as const,
-        data: clamped,
-        previewHtml: rendered.previewHtml,
-        docxBase64: rendered.docxBase64,
-        pdfBase64: rendered.pdfBase64,
-        createdAt: now
-      }
+        let generated: Partial<OficioDemoData>
+        try {
+          const res = await llm.completeText({
+            system:
+              'Você redige Ofícios e Cartas formais em português brasileiro que caibam estritamente em 1 página A4. Responda apenas JSON válido com: institution, documentNumber, placeAndDate, recipientTitle, subject, paragraphs (array com no máximo 3 parágrafos curtos), closing, signerName.',
+            user: `Pedido do usuário: ${instructions}`,
+            format: 'json',
+            maxTokens: 900,
+            temperature: 0.3
+          })
+          const parsed = JSON.parse(String(res?.text || '{}'))
+          generated = parsed && typeof parsed === 'object' ? parsed : {}
+        } catch {
+          generated = {
+            documentNumber: 'Ofício nº 001/2026',
+            placeAndDate: 'Brasília, 2026',
+            recipientTitle: 'Ao Senhor(a) Destinatário(a)',
+            subject: instructions.slice(0, 90),
+            paragraphs: [instructions],
+            closing: 'Atenciosamente,',
+            signerName: 'Remetente'
+          }
+        }
 
-      state.artifact = artifact
-      state.project.updatedAt = now
-      await ipcBridge.storage.set(STORAGE_STATE_KEY, state)
+        const clamped = clampOficioToSinglePage(generated)
+        const rendered = await renderOficioDemoFiles(clamped)
+        const now = Date.now()
+        const artifact = {
+          id: `demo-art-${randomUUID().slice(0, 8)}`,
+          projectId: DEMO_PROJECT_ID,
+          toolId: 'oficio' as const,
+          title: clamped.subject || 'Ofício (Demo 1 página)',
+          pageCount: 1 as const,
+          data: clamped,
+          previewHtml: rendered.previewHtml,
+          docxBase64: rendered.docxBase64,
+          pdfBase64: rendered.pdfBase64,
+          createdAt: now
+        }
 
-      return { ok: true, artifact }
+        state.artifact = artifact
+        state.project.updatedAt = now
+        await ipcBridge.storage.set(STORAGE_STATE_KEY, state)
+
+        return { ok: true, artifact }
+      })
     }
 
     case 'docs_artifact_export': {
@@ -286,50 +357,4 @@ export async function run(toolName: string, args: Record<string, any> = {}): Pro
   return execute(toolName, args)
 }
 
-if (!process.env.VITEST) {
-  const heartbeat = setInterval(() => {
-    safeSend({ type: 'heartbeat', timestamp: Date.now() })
-  }, 30000)
-  if (typeof heartbeat.unref === 'function') heartbeat.unref()
-
-  safeSend({ type: 'ready', worker: 'momai-docs-demo' })
-
-  process.on('message', async (msg: any) => {
-    if (!msg || typeof msg !== 'object') return
-    if (msg.type === 'storage-response' || msg.type === 'storage_response') {
-      storageResponseListener?.(msg)
-      return
-    }
-    if (msg.type === 'execute') {
-      const { requestId } = msg
-      const source = msg.payload || msg
-      const { toolName, args } = source || {}
-      try {
-        const result = await execute(toolName, args || {})
-        safeSend({ type: 'response', requestId, result })
-      } catch (err: any) {
-        safeSend({
-          type: 'response',
-          requestId,
-          result: { ok: false, error: err?.message || String(err) }
-        })
-      }
-    } else if (msg.type === 'tool_call') {
-      try {
-        const result = await execute(msg.toolName, msg.args || {})
-        safeSend({ type: 'tool_result', callId: msg.callId, ok: true, result })
-      } catch (err: any) {
-        safeSend({
-          type: 'tool_result',
-          callId: msg.callId,
-          ok: false,
-          error: err?.message || String(err)
-        })
-      }
-    } else if (msg.type === 'shutdown') {
-      process.exit(0)
-    }
-  })
-
-  process.on('disconnect', () => process.exit(0))
-}
+worker.start()

@@ -3,6 +3,7 @@ import sdk from 'momai:sdk'
 import { DOCS_LAYOUT_CSS } from '../src/ui/shared/docs-layout-css'
 import { ModelCard } from '../src/ui/shared/ModelCard'
 import { DemoChatBar } from './DemoChatBar'
+import { DEMO_GENERATE_MAX_CHARS } from './demo-chat-guard'
 import { PROFILE_EMOJIS, TOOL_CATALOG, type ToolSpec } from '../src/ui/shared/tool-catalog'
 import {
   IconCheck,
@@ -691,6 +692,7 @@ export default function MomaiDocsDemoPage() {
                     <textarea
                       value={instructions}
                       onChange={(e) => setInstructions(e.target.value)}
+                      maxLength={DEMO_GENERATE_MAX_CHARS}
                       rows={3}
                       disabled={Boolean(artifact) || generating}
                       placeholder="Descreva o destinatário, assunto e conteúdo do ofício ou carta..."
