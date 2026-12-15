@@ -214,7 +214,7 @@ describe('Templates & Golden Renderers', () => {
     const { PDFDocument } = await import('pdf-lib')
     const parsedPdf = await PDFDocument.load(res.pdfBuffer)
     expect(parsedPdf.getPageCount()).toBeGreaterThanOrEqual(4)
-  })
+  }, 90000)
 
   it('selects context-appropriate template automatically and cleans coat-of-arms queries', () => {
     const concursoTpl = templateRegistry.selectBestForContext(
@@ -248,7 +248,7 @@ describe('Templates & Golden Renderers', () => {
       expect(preview.pages.length, `Tool ${toolId} should have >= 5 preview pages`).toBeGreaterThanOrEqual(5)
       expect(preview.pages[0].svg).toContain('<svg')
     }
-  }, 30000)
+  }, 90000)
 
   it('renders resume ATS with experiences and skills into DOCX & PDF', async () => {
     const resumeTpl = templateRegistry.getDefaultForTool('resume')

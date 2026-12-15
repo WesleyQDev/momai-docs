@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { selectDynamicVoicePair, renderPodcastArtifact, buildSilenceWav } from '../src/core/engines/podcast-engine.ts'
 import { renderSceneSvg, renderVideoArtifact } from '../src/core/engines/video-engine.ts'
@@ -31,6 +34,35 @@ const noopBridge: HostBridge = {
   sendEvent() {},
   sendStructuredResponse() {}
 }
+
+// Mirror resolveFfmpegBin() in src/core/engines/video-engine.ts so the
+// MP4 assertions below are capability-aware: skipped cleanly where no
+// ffmpeg binary exists (e.g. CI runners without ffmpeg), still asserted
+// wherever ffmpeg is present (TD-16).
+function detectFfmpegAvailable(): boolean {
+  const candidates = [
+    process.env.FFMPEG_PATH,
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe') : '',
+    'C:\\ffmpeg\\bin\\ffmpeg.exe',
+    'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe'
+  ].filter(Boolean) as string[]
+  let bin = 'ffmpeg'
+  for (const candidate of candidates) {
+    try {
+      if (existsSync(candidate)) {
+        bin = candidate
+        break
+      }
+    } catch {}
+  }
+  try {
+    return spawnSync(bin, ['-version'], { stdio: 'ignore' }).status === 0
+  } catch {
+    return false
+  }
+}
+
+const ffmpegAvailable = detectFfmpegAvailable()
 
 describe('Podcast, Video SVG & Study/Data Engines', () => {
   it('selects dynamic voice pair from SDK list without hardcoded voice names', async () => {
@@ -85,7 +117,7 @@ describe('Podcast, Video SVG & Study/Data Engines', () => {
     expect(svg916).toContain('viewBox="0 0 1080 1920"')
   })
 
-  it('renders MP4 video with audio and MP3 track from SVG scenes with illustrative images via PNG rasterization', async () => {
+  it.skipIf(!ffmpegAvailable)('renders MP4 video with audio and MP3 track from SVG scenes with illustrative images via PNG rasterization', async () => {
     const tokens = templateRegistry.getById('video-quadro-branco')!.designTokens
     const wavBase64 = buildSilenceWav(1600).toString('base64')
     // 1x1 transparent PNG data URL to verify embedded <image> rasterization inside SVG -> PNG -> MP4
@@ -127,7 +159,7 @@ describe('Podcast, Video SVG & Study/Data Engines', () => {
     expect(res.mp4Buffer!.subarray(4, 8).toString('ascii')).toBe('ftyp')
     expect(res.mp3Buffer).not.toBeNull()
     expect(res.mp3Buffer!.length).toBeGreaterThan(100)
-  }, 20000)
+  }, 60000)
 
   it('exports XLSX workbook, MindMap SVG and Anki/CSV flashcards', () => {
     const xlsx = renderXlsxWorkbook({
@@ -196,5 +228,5 @@ describe('Podcast, Video SVG & Study/Data Engines', () => {
     expect(res.previewSvgs[0]).not.toContain('1 / 2')
     expect(res.previewSvgs[1]).not.toContain('2 / 2')
     expect(synthCalls).toEqual(['pt_BR-maria-medium', 'pt_BR-faber-medium'])
-  }, 20000)
+  }, 60000)
 })

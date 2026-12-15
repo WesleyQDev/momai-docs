@@ -15,6 +15,7 @@
   "include": [
     "runtime.ts",
     "storage-ipc.ts",
+    "vitest.config.ts",
     "src/core/**/*.ts",
     "test/**/*.ts"
   ]

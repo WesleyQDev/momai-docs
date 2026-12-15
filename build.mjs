@@ -5,6 +5,10 @@ import esbuild from 'esbuild'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const watch = process.argv.includes('--watch')
 
+// React dual declaration: react/react-dom are devDependencies (local
+// typecheck/tests) and peerDependencies (the host provides them at
+// runtime), so they stay external here alongside momai:sdk and are
+// never bundled into the UI output.
 const uiConfig = {
   absWorkingDir: __dirname,
   entryPoints: [
@@ -12,6 +16,8 @@ const uiConfig = {
     'src/widget-studio.tsx'
   ],
   bundle: true,
+  minify: true,
+  treeShaking: true,
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
@@ -22,13 +28,15 @@ const uiConfig = {
     '.png': 'dataurl',
     '.webp': 'dataurl'
   },
-  external: ['momai:sdk', 'react', 'react-dom', 'react/jsx-runtime', '@heroicons/react']
+  external: ['momai:sdk', 'react', 'react-dom', 'react/jsx-runtime']
 }
 
 const workerConfig = {
   absWorkingDir: __dirname,
   entryPoints: ['runtime.ts'],
   bundle: true,
+  minify: true,
+  treeShaking: true,
   format: 'cjs',
   platform: 'node',
   target: 'node20',
@@ -45,5 +53,5 @@ if (watch) {
   console.log('[momai-docs] watching UI & worker...')
 } else {
   await Promise.all([esbuild.build(uiConfig), esbuild.build(workerConfig)])
-  console.log('[momai-docs] built dist/page.js, dist/widget-studio.js, dist/chat-project-bar.js, dist/runtime.js')
+  console.log('[momai-docs] built dist/page.js, dist/widget-studio.js, dist/runtime.js')
 }
