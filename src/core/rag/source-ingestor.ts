@@ -1,25 +1,78 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { strFromU8, unzipSync } from 'fflate'
+import { strFromU8 } from 'fflate'
 import { extractText as extractPdfText } from 'unpdf'
 import type { ExtractedImageRef, HostBridge, SourceChunkRecord, SourceKind } from '../types.ts'
 import type { LLMGateway } from '../llm/llm-gateway.ts'
 import { normalizeLocale, type DocsLocale } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
+import { unzipBounded } from './bounded-zip.ts'
+import {
+  fetchPublicResource,
+  isSafePublicUrl,
+  readResponseBytes,
+  ResponseLimitError,
+  UrlPolicyError
+} from './url-policy.ts'
+
+export {
+  assertSafePublicUrl,
+  fetchPublicResource,
+  isPrivateOrReservedIp,
+  isSafePublicUrl,
+  parseSafePublicUrl
+} from './url-policy.ts'
+export { unzipBounded, ZipLimitError } from './bounded-zip.ts'
 
 const MAX_CHUNK_CHARS = 1200
 const CHUNK_OVERLAP = 150
 const MAX_CHUNKS_PER_SOURCE = 600
 const MAX_FETCH_BYTES = 4 * 1024 * 1024
+export const MAX_SOURCE_FILE_BYTES = 20 * 1024 * 1024
 
-const PRIVATE_IP_RE =
-  /^(?:localhost|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0|\[::1\]|fc00:|fe80:)/i
+function isBlockedUrlFailure(err: unknown): boolean {
+  return err instanceof UrlPolicyError || err instanceof ResponseLimitError
+}
 
-export function isSafePublicUrl(rawUrl: string): boolean {
+export function decodeBase64Bounded(
+  raw: string,
+  maxBytes = MAX_SOURCE_FILE_BYTES
+): { base64: string; buffer: Buffer } {
+  const base64 = String(raw || '')
+    .replace(/^data:[^,]*;base64,/i, '')
+    .replace(/\s+/g, '')
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+  const estimatedBytes = Math.max(0, Math.floor((base64.length * 3) / 4) - padding)
+  if (estimatedBytes > maxBytes) {
+    throw new Error(`Decoded payload exceeds the ${maxBytes} byte limit`)
+  }
+  return { base64, buffer: Buffer.from(base64, 'base64') }
+}
+
+function imageMimeForExtension(ext: string): string {
+  const normalized = String(ext || '').toLowerCase()
+  if (normalized === 'png') return 'image/png'
+  if (normalized === 'webp') return 'image/webp'
+  return 'image/jpeg'
+}
+
+function normalizeImageExtension(extRaw: string, mimeRaw: string): string {
+  const ext = String(extRaw || '').toLowerCase().replace(/^\./, '')
+  if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) return ext
+  const mime = String(mimeRaw || '').toLowerCase()
+  if (mime === 'image/png') return 'png'
+  if (mime === 'image/webp') return 'webp'
+  if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg'
+  return 'png'
+}
+
+async function writeExtractedImage(
+  bridge: HostBridge,
+  relPath: string,
+  bytes: Uint8Array
+): Promise<boolean> {
   try {
-    const parsed = new URL(rawUrl)
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
-    if (PRIVATE_IP_RE.test(parsed.hostname)) return false
-    return true
+    const result = await bridge.sessionFiles.write(relPath, bytes)
+    return !result || result.ok !== false
   } catch {
     return false
   }
@@ -112,7 +165,7 @@ async function extractDocxSections(
 ): Promise<{ sections: ExtractedSection[]; images: ExtractedImageRef[] }> {
   const resolvedLocale = normalizeLocale(locale)
   const tr = (text: string, vars?: Record<string, string | number>) => translateCore(resolvedLocale, text, vars)
-  const files = unzipSync(new Uint8Array(buffer))
+  const files = unzipBounded(buffer)
   const docXml = files['word/document.xml']
   const sections: ExtractedSection[] = []
   const images: ExtractedImageRef[] = []
@@ -158,14 +211,15 @@ async function extractDocxSections(
       const match = /^word\/media\/([^/]+\.(png|jpe?g|webp))$/i.exec(entryPath)
       if (!match || bytes.byteLength > 2 * 1024 * 1024) continue
       const imgId = `img-${randomUUID().slice(0, 8)}`
-      const relPath = `sources/${projectId}/${sourceId}/${imgId}-${match[1]}`
-      await bridge.sessionFiles.write(relPath, bytes).catch(() => {})
+      const safeName = match[1].replace(/[^a-zA-Z0-9._-]/g, '_')
+      const relPath = `sources/${projectId}/${sourceId}/${imgId}-${safeName}`
+      if (!(await writeExtractedImage(bridge, relPath, bytes))) continue
       images.push({
         id: imgId,
         sourceId,
         sourceTitle,
         relativePath: relPath,
-        mimeType: match[2].toLowerCase() === 'png' ? 'image/png' : 'image/jpeg',
+        mimeType: imageMimeForExtension(match[2]),
         caption: tr('Imagem extraída de {title}', { title: sourceTitle })
       })
       if (images.length >= 12) break
@@ -185,7 +239,7 @@ async function extractPptxSections(
 ): Promise<{ sections: ExtractedSection[]; pageCount: number; images: ExtractedImageRef[] }> {
   const resolvedLocale = normalizeLocale(locale)
   const tr = (text: string, vars?: Record<string, string | number>) => translateCore(resolvedLocale, text, vars)
-  const files = unzipSync(new Uint8Array(buffer))
+  const files = unzipBounded(buffer)
   const slideKeys = Object.keys(files)
     .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
     .sort((a, b) => {
@@ -216,14 +270,15 @@ async function extractPptxSections(
       const match = /^ppt\/media\/([^/]+\.(png|jpe?g|webp))$/i.exec(entryPath)
       if (!match || bytes.byteLength > 2 * 1024 * 1024) continue
       const imgId = `img-${randomUUID().slice(0, 8)}`
-      const relPath = `sources/${projectId}/${sourceId}/${imgId}-${match[1]}`
-      await bridge.sessionFiles.write(relPath, bytes).catch(() => {})
+      const safeName = match[1].replace(/[^a-zA-Z0-9._-]/g, '_')
+      const relPath = `sources/${projectId}/${sourceId}/${imgId}-${safeName}`
+      if (!(await writeExtractedImage(bridge, relPath, bytes))) continue
       images.push({
         id: imgId,
         sourceId,
         sourceTitle,
         relativePath: relPath,
-        mimeType: match[2].toLowerCase() === 'png' ? 'image/png' : 'image/jpeg',
+        mimeType: imageMimeForExtension(match[2]),
         caption: tr('Imagem extraída de {title}', { title: sourceTitle })
       })
       if (images.length >= 12) break
@@ -235,7 +290,7 @@ async function extractPptxSections(
 
 function extractXlsxSections(buffer: Buffer, locale: DocsLocale): ExtractedSection[] {
   const tr = (text: string, vars?: Record<string, string | number>) => translateCore(locale, text, vars)
-  const files = unzipSync(new Uint8Array(buffer))
+  const files = unzipBounded(buffer)
   const sharedXml = files['xl/sharedStrings.xml']
   const shared = sharedXml
     ? (strFromU8(sharedXml).match(/<t[^>]*>([^<]*)<\/t>/g) || []).map((m) =>
@@ -301,38 +356,54 @@ function extractMarkdownSections(text: string, locale: DocsLocale): ExtractedSec
   return sections.filter((s) => s.text.length > 0)
 }
 
+export type ChunkSectionsResult = SourceChunkRecord[] & {
+  /** True when the source exceeded MAX_CHUNKS_PER_SOURCE and trailing text was omitted. */
+  truncated: boolean
+}
+
 export function chunkSections(opts: {
   projectId: string
   sourceId: string
   sourceTitle: string
   sections: ExtractedSection[]
   maxChunkChars?: number
-}): SourceChunkRecord[] {
+}): ChunkSectionsResult {
   const maxChars = opts.maxChunkChars || MAX_CHUNK_CHARS
   const records: SourceChunkRecord[] = []
   let chunkIndex = 0
+  let truncated = false
+
+  const makeRecord = (sec: ExtractedSection, text: string): SourceChunkRecord => ({
+    id: `${opts.sourceId}#${chunkIndex}`,
+    projectId: opts.projectId,
+    sourceId: opts.sourceId,
+    sourceTitle: opts.sourceTitle,
+    chunkIndex: chunkIndex++,
+    pageOrSlide: sec.locator,
+    timestamp: sec.timestamp,
+    sectionTitle: sec.sectionTitle,
+    text,
+    contentHash: createHash('sha256').update(text).digest('hex')
+  })
 
   for (const sec of opts.sections) {
     const text = sec.text.trim()
     if (!text) continue
+    if (records.length >= MAX_CHUNKS_PER_SOURCE) {
+      truncated = true
+      break
+    }
     if (text.length <= maxChars) {
-      records.push({
-        id: `${opts.sourceId}#${chunkIndex}`,
-        projectId: opts.projectId,
-        sourceId: opts.sourceId,
-        sourceTitle: opts.sourceTitle,
-        chunkIndex: chunkIndex++,
-        pageOrSlide: sec.locator,
-        timestamp: sec.timestamp,
-        sectionTitle: sec.sectionTitle,
-        text,
-        contentHash: createHash('sha256').update(text).digest('hex')
-      })
+      records.push(makeRecord(sec, text))
       continue
     }
 
     let start = 0
-    while (start < text.length && records.length < MAX_CHUNKS_PER_SOURCE) {
+    while (start < text.length) {
+      if (records.length >= MAX_CHUNKS_PER_SOURCE) {
+        truncated = true
+        break
+      }
       let end = Math.min(text.length, start + maxChars)
       if (end < text.length) {
         const slice = text.slice(start, end)
@@ -343,24 +414,25 @@ export function chunkSections(opts: {
       }
       const chunkText = text.slice(start, end).trim()
       if (chunkText) {
-        records.push({
-          id: `${opts.sourceId}#${chunkIndex}`,
-          projectId: opts.projectId,
-          sourceId: opts.sourceId,
-          sourceTitle: opts.sourceTitle,
-          chunkIndex: chunkIndex++,
-          pageOrSlide: sec.locator,
-          timestamp: sec.timestamp,
-          sectionTitle: sec.sectionTitle,
-          text: chunkText,
-          contentHash: createHash('sha256').update(chunkText).digest('hex')
-        })
+        records.push(makeRecord(sec, chunkText))
       }
       if (end >= text.length) break
       start = Math.max(start + 1, end - CHUNK_OVERLAP)
     }
+    if (truncated) break
   }
-  return records.slice(0, MAX_CHUNKS_PER_SOURCE)
+
+  if (truncated) {
+    for (const record of records) record.sourceTruncated = true
+  }
+  const result = records as ChunkSectionsResult
+  Object.defineProperty(result, 'truncated', {
+    value: truncated,
+    enumerable: false,
+    writable: false,
+    configurable: true
+  })
+  return result
 }
 
 export async function ingestSource(opts: {
@@ -389,27 +461,45 @@ export async function ingestSource(opts: {
     if (!opts.url || !isSafePublicUrl(opts.url)) {
       throw new Error(translateCore(locale, 'URL inválida ou endereço privado/local bloqueado por segurança.'))
     }
-    const res = await fetch(opts.url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 MomAI-Docs/1.0' },
-      signal: AbortSignal.timeout(15_000)
-    })
+    let res
+    try {
+      res = await fetchPublicResource(opts.url, {
+        maxBytes: MAX_FETCH_BYTES,
+        headers: { 'User-Agent': 'Mozilla/5.0 MomAI-Docs/1.0' },
+        timeoutMs: 15_000
+      })
+    } catch (err) {
+      if (isBlockedUrlFailure(err)) {
+        throw new Error(translateCore(locale, 'URL inválida ou endereço privado/local bloqueado por segurança.'))
+      }
+      throw err
+    }
     if (!res.ok) throw new Error(translateCore(locale, 'Falha ao acessar URL (HTTP {status})', { status: res.status }))
-    const rawHtml = (await res.text()).slice(0, MAX_FETCH_BYTES)
+    const rawHtml = res.body.toString('utf8')
     const parsed = htmlToPlainText(rawHtml)
     sections = extractMarkdownSections(parsed.text, locale)
   } else if (opts.kind === 'youtube') {
     if (!opts.url || !isSafePublicUrl(opts.url)) {
       throw new Error(translateCore(locale, 'URL do YouTube inválida.'))
     }
-    const res = await fetch(opts.url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        'Accept-Language': `${locale},en;q=0.8`
-      },
-      signal: AbortSignal.timeout(15_000)
-    })
+    let res
+    try {
+      res = await fetchPublicResource(opts.url, {
+        maxBytes: MAX_FETCH_BYTES,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          'Accept-Language': `${locale},en;q=0.8`
+        },
+        timeoutMs: 15_000
+      })
+    } catch (err) {
+      if (isBlockedUrlFailure(err)) {
+        throw new Error(translateCore(locale, 'URL do YouTube inválida.'))
+      }
+      throw err
+    }
     if (!res.ok) throw new Error(translateCore(locale, 'Falha ao abrir vídeo do YouTube (HTTP {status})', { status: res.status }))
-    const html = await res.text()
+    const html = res.body.toString('utf8')
     const captionMatch = /"captionTracks":\s*(\[[\s\S]*?\])/.exec(html)
     let transcriptText = ''
     if (captionMatch) {
@@ -421,17 +511,22 @@ export async function ingestSource(opts: {
           tracks.find((t) => t.languageCode?.startsWith('pt')) ||
           tracks[0]
         if (track?.baseUrl && isSafePublicUrl(track.baseUrl)) {
-          const capRes = await fetch(track.baseUrl, { signal: AbortSignal.timeout(10_000) })
-          const capXml = await capRes.text()
-          const lines: string[] = []
-          for (const m of capXml.matchAll(/<text start="([^"]+)"[^>]*>([\s\S]*?)<\/text>/g)) {
-            const sec = Math.floor(Number(m[1]) || 0)
-            const mm = String(Math.floor(sec / 60)).padStart(2, '0')
-            const ss = String(sec % 60).padStart(2, '0')
-            const txt = decodeXmlEntities(m[2].replace(/<[^>]+>/g, '')).trim()
-            if (txt) lines.push(`[${mm}:${ss}] ${txt}`)
+          const capRes = await fetchPublicResource(track.baseUrl, {
+            maxBytes: MAX_FETCH_BYTES,
+            timeoutMs: 10_000
+          })
+          if (capRes.ok) {
+            const capXml = capRes.body.toString('utf8')
+            const lines: string[] = []
+            for (const m of capXml.matchAll(/<text start="([^"]+)"[^>]*>([\s\S]*?)<\/text>/g)) {
+              const sec = Math.floor(Number(m[1]) || 0)
+              const mm = String(Math.floor(sec / 60)).padStart(2, '0')
+              const ss = String(sec % 60).padStart(2, '0')
+              const txt = decodeXmlEntities(m[2].replace(/<[^>]+>/g, '')).trim()
+              if (txt) lines.push(`[${mm}:${ss}] ${txt}`)
+            }
+            transcriptText = lines.join('\n')
           }
-          transcriptText = lines.join('\n')
         }
       } catch {}
     }
@@ -441,8 +536,7 @@ export async function ingestSource(opts: {
     }
     sections = extractMarkdownSections(transcriptText, locale)
   } else if (opts.kind === 'file') {
-    const rawB64 = String(opts.contentBase64 || '').replace(/^data:[^;]+;base64,/, '')
-    const buffer = Buffer.from(rawB64, 'base64')
+    const { base64: rawB64, buffer } = decodeBase64Bounded(String(opts.contentBase64 || ''))
     const ext = ((opts.fileName || '').split('.').pop() || '').toLowerCase()
     const mime = (opts.mimeType || '').toLowerCase()
 
@@ -463,16 +557,18 @@ export async function ingestSource(opts: {
       sections = extractXlsxSections(buffer, locale)
     } else if (['png', 'jpg', 'jpeg', 'webp'].includes(ext) || mime.startsWith('image/')) {
       if (opts.bridge) {
-        const relPath = `sources/${opts.projectId}/${opts.sourceId}/original.${ext || 'png'}`
-        await opts.bridge.sessionFiles.write(relPath, buffer).catch(() => {})
-        extractedImages.push({
-          id: `img-${randomUUID().slice(0, 8)}`,
-          sourceId: opts.sourceId,
-          sourceTitle: title,
-          relativePath: relPath,
-          mimeType: mime || `image/${ext || 'png'}`,
-          caption: title
-        })
+        const imageExt = normalizeImageExtension(ext, mime)
+        const relPath = `sources/${opts.projectId}/${opts.sourceId}/original.${imageExt}`
+        if (await writeExtractedImage(opts.bridge, relPath, buffer)) {
+          extractedImages.push({
+            id: `img-${randomUUID().slice(0, 8)}`,
+            sourceId: opts.sourceId,
+            sourceTitle: title,
+            relativePath: relPath,
+            mimeType: mime.startsWith('image/') ? mime : imageMimeForExtension(imageExt),
+            caption: title
+          })
+        }
       }
       if (opts.llm) {
         const ocr = await opts.llm.analyzeImage({
@@ -500,7 +596,15 @@ export async function ingestSource(opts: {
         body: JSON.stringify({ audioBase64: rawB64, fileName: opts.fileName }),
         signal: AbortSignal.timeout(60_000)
       }).catch(() => null)
-      const data = res && res.ok ? ((await res.json().catch(() => ({}))) as { text?: string }) : {}
+      let data: { text?: string } = {}
+      if (res && res.ok) {
+        try {
+          const bytes = await readResponseBytes(res, MAX_FETCH_BYTES)
+          data = JSON.parse(bytes.toString('utf8')) as { text?: string }
+        } catch {
+          data = {}
+        }
+      }
       const transcribed = String(data.text || '').trim()
       if (!transcribed) {
         throw new Error(translateCore(locale, 'Transcrição de áudio/vídeo indisponível no momento (sidecar de voz inativo).'))

@@ -55,9 +55,80 @@ export interface RetrievedChunk extends SourceChunkRecord {
   score: number
 }
 
+const MAX_SOURCE_META_CHARS = 200
+
+function escapeSourceAttribute(value: unknown, maxChars = MAX_SOURCE_META_CHARS): string {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/[\u2028\u2029]/g, ' ')
+    .trim()
+    .slice(0, maxChars)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
 export function wrapUntrustedSourceBlock(chunk: SourceChunkRecord): string {
-  const safeText = chunk.text.replace(/<\/source_data>/gi, '&lt;/source_data&gt;')
-  return `<source_data id="${chunk.sourceId}" title="${chunk.sourceTitle}" locator="${chunk.pageOrSlide}" section="${chunk.sectionTitle}">\n${safeText}\n</source_data>`
+  const safeText = String(chunk.text ?? '')
+    .replace(/\u0000/g, '')
+    .replace(/<\s*(\/?)\s*source_data\b[^>]*?>/gi, (_match, slash) => `&lt;${slash || ''}source_data&gt;`)
+    .replace(/<\s*(\/?)\s*source_data\b/gi, (_match, slash) => `&lt;${slash || ''}source_data`)
+    .replace(/\r\n?|\n|\u2028|\u2029/g, ' ')
+  const sourceId = escapeSourceAttribute(chunk.sourceId, 100)
+  const sourceTitle = escapeSourceAttribute(chunk.sourceTitle)
+  const locator = escapeSourceAttribute(chunk.pageOrSlide, 100)
+  const section = escapeSourceAttribute(chunk.sectionTitle)
+  return `<source_data id="${sourceId}" title="${sourceTitle}" locator="${locator}" section="${section}">\n${safeText}\n</source_data>`
+}
+
+interface ListAllResult<T> {
+  records: T[]
+  truncated: boolean
+}
+
+async function listAllRecords<T extends Record<string, any>>(
+  bridge: HostBridge,
+  collection: string,
+  where: Record<string, unknown>,
+  opts: { pageSize?: number; maxRecords?: number } = {}
+): Promise<ListAllResult<T>> {
+  const pageSize = Math.max(1, opts.pageSize ?? 500)
+  const maxRecords = Math.max(pageSize, opts.maxRecords ?? 100_000)
+  const records: T[] = []
+  const seen = new Set<unknown>()
+  let offset = 0
+  let truncated = false
+
+  for (;;) {
+    const batch = (await bridge.collections.list(collection, {
+      where,
+      limit: pageSize,
+      offset
+    })) as T[]
+    if (!Array.isArray(batch) || batch.length === 0) break
+    let added = 0
+    for (const row of batch) {
+      const key = (row as any)?._rowId ?? (row as any)?.id
+      if (key !== undefined) {
+        if (seen.has(key)) continue
+        seen.add(key)
+      }
+      records.push(row)
+      added += 1
+      if (records.length >= maxRecords) {
+        truncated = true
+        break
+      }
+    }
+    if (truncated) break
+    if (batch.length < pageSize) break
+    if (added === 0) break
+    offset += batch.length
+  }
+
+  return { records, truncated }
 }
 
 function localizeChunkMetadata(chunk: SourceChunkRecord, locale: DocsLocale): SourceChunkRecord {
@@ -120,14 +191,21 @@ export class RagEngine {
   }
 
   async removeSourceChunks(sourceId: string): Promise<void> {
-    const existing = (await this.bridge.collections.list('chunks', {
-      where: { sourceId },
-      limit: 500
-    })) as SourceChunkRecord[]
-    for (const row of existing) {
-      if ((row as any)._rowId !== undefined) {
-        await this.bridge.collections.remove('chunks', (row as any)._rowId)
+    const pageSize = 200
+    for (;;) {
+      const existing = (await this.bridge.collections.list('chunks', {
+        where: { sourceId },
+        limit: pageSize
+      })) as SourceChunkRecord[]
+      if (!existing || existing.length === 0) break
+      let removed = 0
+      for (const row of existing) {
+        if ((row as any)._rowId !== undefined) {
+          await this.bridge.collections.remove('chunks', (row as any)._rowId)
+          removed += 1
+        }
       }
+      if (removed === 0) break
     }
   }
 
@@ -139,31 +217,58 @@ export class RagEngine {
     activeSources?: SourceRecord[]
     ensureSourceCoverage?: boolean
     locale?: string
-  }): Promise<{ chunks: RetrievedChunk[]; contextText: string; citations: CitationRef[] }> {
+  }): Promise<{
+    chunks: RetrievedChunk[]
+    contextText: string
+    citations: CitationRef[]
+    truncated: boolean
+    truncatedSources: Array<{ sourceId: string; title: string }>
+  }> {
     const locale = normalizeLocale(opts.locale)
     const limit = Math.min(Math.max(1, opts.limit || 8), 24)
-    const activeSources =
-      opts.activeSources ||
-      ((await this.bridge.collections.list('sources', {
-        where: { projectId: opts.projectId, active: true },
-        limit: 200
-      })) as SourceRecord[])
+    let activeSources: SourceRecord[]
+    if (opts.activeSources) {
+      activeSources = opts.activeSources
+    } else {
+      const listed = await listAllRecords<SourceRecord>(
+        this.bridge,
+        'sources',
+        { projectId: opts.projectId, active: true },
+        { pageSize: 1000, maxRecords: 10_000 }
+      )
+      activeSources = listed.records
+    }
 
     const activeIds = new Set(activeSources.filter((s) => s.active !== false).map((s) => s.id))
     const pinnedIds = new Set(activeSources.filter((s) => s.pinned).map((s) => s.id))
+    const emptyResult = {
+      chunks: [] as RetrievedChunk[],
+      contextText: '',
+      citations: [] as CitationRef[],
+      truncated: false,
+      truncatedSources: [] as Array<{ sourceId: string; title: string }>
+    }
 
     if (activeIds.size === 0) {
-      return { chunks: [], contextText: '', citations: [] }
+      return emptyResult
     }
 
     // 1. Ensure active chunks have Gemma Embedding 2 vectors (self-heal if background indexing missed any)
     const cleanQuery = String(opts.query || '').trim()
-    const allProjectChunks = (await this.bridge.collections.list('chunks', {
-      where: { projectId: opts.projectId },
-      limit: 1000
-    })) as SourceChunkRecord[]
+    // Query per active source so the project-wide 1000-chunk slice can never silently drop active sources.
+    const activeChunks: SourceChunkRecord[] = []
+    let chunkListingTruncated = false
+    for (const sourceId of activeIds) {
+      const listed = await listAllRecords<SourceChunkRecord>(
+        this.bridge,
+        'chunks',
+        { projectId: opts.projectId, sourceId },
+        { pageSize: 5000, maxRecords: 10_000 }
+      )
+      activeChunks.push(...listed.records)
+      if (listed.truncated) chunkListingTruncated = true
+    }
 
-    const activeChunks = allProjectChunks.filter((c) => activeIds.has(c.sourceId))
     const byId = new Map<string, SourceChunkRecord>()
     for (const c of activeChunks) byId.set(c.id, c)
 
@@ -359,10 +464,28 @@ export class RagEngine {
       })
     }
 
+    const truncatedSourceIds = new Set<string>()
+    if (chunkListingTruncated) {
+      for (const id of activeIds) truncatedSourceIds.add(id)
+    }
+    for (const chunk of activeChunks) {
+      if (chunk.sourceTruncated) truncatedSourceIds.add(chunk.sourceId)
+    }
+    for (const source of activeSources) {
+      if (source.truncated && activeIds.has(source.id)) truncatedSourceIds.add(source.id)
+    }
+    const sourceTitleById = new Map(activeSources.map((s) => [s.id, s.title]))
+    const truncatedSources = [...truncatedSourceIds].map((sourceId) => ({
+      sourceId,
+      title: sourceTitleById.get(sourceId) || sourceId
+    }))
+
     return {
       chunks: localizedChunks,
       contextText: blocks.join('\n\n'),
-      citations
+      citations,
+      truncated: chunkListingTruncated,
+      truncatedSources
     }
   }
 }

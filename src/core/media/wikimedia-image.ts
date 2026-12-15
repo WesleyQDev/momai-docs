@@ -3,10 +3,29 @@
  * from Wikimedia Commons as PNG/JPEG data URLs.
  */
 import { renderSvgToPng } from '../engines/video-engine.ts'
+import {
+  fetchPublicResource,
+  readResponseBytes,
+  WIKIMEDIA_IMAGE_HOSTS
+} from '../rag/url-policy.ts'
 
 export interface WikimediaImageMatch {
   title: string
   dataUrl: string
+}
+
+const MAX_WIKIMEDIA_IMAGE_BYTES = 4 * 1024 * 1024
+const MAX_WIKIMEDIA_SVG_BYTES = 1024 * 1024
+const MAX_WIKIMEDIA_API_BYTES = 1024 * 1024
+const WIKIMEDIA_USER_AGENT = 'MomAIDocs/1.0 (https://momai.dev)'
+
+function getContentType(headers: any): string {
+  if (!headers) return ''
+  const raw =
+    typeof headers.get === 'function'
+      ? headers.get('content-type')
+      : headers['content-type'] || headers['Content-Type']
+  return String(raw || '').split(';')[0].trim().toLowerCase()
 }
 
 async function downloadWikimediaEntry(
@@ -16,42 +35,61 @@ async function downloadWikimediaEntry(
   rawSvgUrl?: string
 ): Promise<string | null> {
   try {
-    const imgRes = await fetch(imgUrl, {
-      headers: { 'User-Agent': 'MomAIDocs/1.0 (https://momai.dev)' },
-      signal: AbortSignal.timeout(6000)
+    const imgRes = await fetchPublicResource(imgUrl, {
+      maxBytes: MAX_WIKIMEDIA_IMAGE_BYTES,
+      maxRedirects: 3,
+      timeoutMs: 6000,
+      requireHttps: true,
+      allowedHosts: WIKIMEDIA_IMAGE_HOSTS,
+      headers: { 'User-Agent': WIKIMEDIA_USER_AGENT }
     })
     if (imgRes.ok) {
-      const rawType = String(imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
-      const finalMime =
-        rawType === 'image/jpeg' || rawType === 'image/png'
-          ? rawType
-          : isSvgWithPngThumb
-            ? 'image/png'
-            : infoMime
-      if (finalMime === 'image/jpeg' || finalMime === 'image/png') {
-        const buf = Buffer.from(await imgRes.arrayBuffer())
-        if (buf.length >= 512 && buf.length <= 4 * 1024 * 1024) {
-          return `data:${finalMime};base64,${buf.toString('base64')}`
+      const rawType = getContentType(imgRes.headers)
+      const buf = imgRes.body
+
+      if (rawType === 'image/jpeg' || rawType === 'image/png') {
+        if (buf.length >= 512 && buf.length <= MAX_WIKIMEDIA_IMAGE_BYTES) {
+          return `data:${rawType};base64,${buf.toString('base64')}`
         }
-      }
-      if (rawType === 'image/svg+xml') {
-        const svgText = await imgRes.text()
-        const pngBuf = await renderSvgToPng(svgText)
-        if (pngBuf.length >= 256) {
-          return `data:image/png;base64,${pngBuf.toString('base64')}`
+        // Too small/large: allow the SVG fallback below to run when available.
+      } else if (rawType === 'image/svg+xml' || infoMime === 'image/svg+xml') {
+        if (buf.length >= 256 && buf.length <= MAX_WIKIMEDIA_SVG_BYTES) {
+          const svgText = buf.toString('utf8')
+          if (Buffer.byteLength(svgText, 'utf8') <= MAX_WIKIMEDIA_SVG_BYTES) {
+            const pngBuf = await renderSvgToPng(svgText)
+            if (pngBuf.length >= 256) {
+              return `data:image/png;base64,${pngBuf.toString('base64')}`
+            }
+          }
+        }
+      } else {
+        const finalMime =
+          infoMime === 'image/jpeg' || infoMime === 'image/png'
+            ? infoMime
+            : isSvgWithPngThumb
+              ? 'image/png'
+              : ''
+        if (finalMime && buf.length >= 512 && buf.length <= MAX_WIKIMEDIA_IMAGE_BYTES) {
+          return `data:${finalMime};base64,${buf.toString('base64')}`
         }
       }
     }
     if (rawSvgUrl && rawSvgUrl !== imgUrl) {
-      const svgRes = await fetch(rawSvgUrl, {
-        headers: { 'User-Agent': 'MomAIDocs/1.0 (https://momai.dev)' },
-        signal: AbortSignal.timeout(6000)
+      const svgRes = await fetchPublicResource(rawSvgUrl, {
+        maxBytes: MAX_WIKIMEDIA_SVG_BYTES,
+        maxRedirects: 3,
+        timeoutMs: 6000,
+        requireHttps: true,
+        allowedHosts: WIKIMEDIA_IMAGE_HOSTS,
+        headers: { 'User-Agent': WIKIMEDIA_USER_AGENT }
       })
-      if (svgRes.ok) {
-        const svgText = await svgRes.text()
-        const pngBuf = await renderSvgToPng(svgText)
-        if (pngBuf.length >= 256) {
-          return `data:image/png;base64,${pngBuf.toString('base64')}`
+      if (svgRes.ok && svgRes.body.length >= 256 && svgRes.body.length <= MAX_WIKIMEDIA_SVG_BYTES) {
+        const svgText = svgRes.body.toString('utf8')
+        if (Buffer.byteLength(svgText, 'utf8') <= MAX_WIKIMEDIA_SVG_BYTES) {
+          const pngBuf = await renderSvgToPng(svgText)
+          if (pngBuf.length >= 256) {
+            return `data:image/png;base64,${pngBuf.toString('base64')}`
+          }
         }
       }
     }
@@ -73,11 +111,12 @@ export async function fetchWikimediaImageDataUrl(
       query.trim()
     )}&gsrlimit=10&prop=imageinfo&iiprop=url|mime&iiurlwidth=${width}&format=json`
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'MomAIDocs/1.0 (https://momai.dev)' },
+      headers: { 'User-Agent': WIKIMEDIA_USER_AGENT },
       signal: AbortSignal.timeout(5000)
     })
     if (!res.ok) return null
-    const data = (await res.json()) as {
+    const jsonBytes = await readResponseBytes(res, MAX_WIKIMEDIA_API_BYTES)
+    const data = JSON.parse(jsonBytes.toString('utf8')) as {
       query?: { pages?: Record<string, { title?: string; imageinfo?: Array<{ mime?: string; thumburl?: string; url?: string }> }> }
     }
     const pages = Object.values(data?.query?.pages || {})
@@ -128,11 +167,12 @@ export async function searchWikimediaImages(
       query.trim()
     )}&gsrlimit=${safeLimit}&prop=imageinfo&iiprop=url|mime&iiurlwidth=400&format=json`
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'MomAIDocs/1.0 (https://momai.dev)' },
+      headers: { 'User-Agent': WIKIMEDIA_USER_AGENT },
       signal: AbortSignal.timeout(6000)
     })
     if (!res.ok) return []
-    const data = (await res.json()) as {
+    const jsonBytes = await readResponseBytes(res, MAX_WIKIMEDIA_API_BYTES)
+    const data = JSON.parse(jsonBytes.toString('utf8')) as {
       query?: {
         pages?: Record<
           string,

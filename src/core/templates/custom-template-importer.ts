@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { strFromU8, unzipSync } from 'fflate'
+import { strFromU8 } from 'fflate'
 import type { HostBridge, SlotConstraint, TemplateManifest, ToolId } from '../types.ts'
 import { normalizeLocale, type DocsLocale } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
+import { unzipBounded } from '../rag/bounded-zip.ts'
 
 export interface ImportedTemplateAnalysis {
   fileName: string
@@ -15,13 +16,41 @@ export interface ImportedTemplateAnalysis {
 }
 
 const PLACEHOLDER_RE = /\{\{([a-zA-Z0-9_.-]+)\}\}|<<([a-zA-Z0-9_.-]+)>>|_{4,}/g
+export const MAX_CUSTOM_TEMPLATE_BYTES = 20 * 1024 * 1024
+
+export function sanitizeCustomTemplateFileName(raw: string): string {
+  const base = String(raw || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((part) => part && part !== '.' && part !== '..')
+    .pop() || ''
+  return base
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[<>:"|?*]/g, '')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 255)
+}
+
+export function parseCustomTemplateFileName(raw: string): { fileName: string; ext: 'docx' | 'pptx' } {
+  const fileName = sanitizeCustomTemplateFileName(raw)
+  const match = /\.([a-z0-9]+)$/i.exec(fileName)
+  const ext = (match?.[1] || '').toLowerCase()
+  if (!fileName || (ext !== 'docx' && ext !== 'pptx')) {
+    throw new Error('Formato de template inválido. Use um arquivo .docx ou .pptx.')
+  }
+  return { fileName, ext }
+}
 
 export function analyzeUserTemplateFile(fileName: string, buffer: Buffer, locale?: DocsLocale): ImportedTemplateAnalysis {
   const resolvedLocale = normalizeLocale(locale)
   const tr = (text: string, vars?: Record<string, string | number>) => translateCore(resolvedLocale, text, vars)
-  const ext = (fileName.split('.').pop() || '').toLowerCase()
+  const { fileName: safeFileName, ext } = parseCustomTemplateFileName(fileName)
+  if (!buffer || buffer.byteLength > MAX_CUSTOM_TEMPLATE_BYTES) {
+    throw new Error(tr('Arquivo de template excede o limite de tamanho permitido.'))
+  }
   const format: 'docx' | 'pptx' = ext === 'pptx' ? 'pptx' : 'docx'
-  const files = unzipSync(new Uint8Array(buffer))
+  const files = unzipBounded(buffer)
   const placeholders = new Set<string>()
   const headings: string[] = []
   let blankIndex = 1
@@ -69,7 +98,7 @@ export function analyzeUserTemplateFile(fileName: string, buffer: Buffer, locale
       }
     ]
     return {
-      fileName,
+      fileName: safeFileName,
       format,
       detectedPlaceholders: Array.from(placeholders),
       detectedHeadings: headings,
@@ -103,7 +132,7 @@ export function analyzeUserTemplateFile(fileName: string, buffer: Buffer, locale
   ]
 
   return {
-    fileName,
+    fileName: safeFileName,
     format,
     detectedPlaceholders: Array.from(placeholders),
     detectedHeadings: headings,
@@ -139,15 +168,23 @@ export async function saveCustomUserTemplate(opts: {
   slots: SlotConstraint[]
   locale?: DocsLocale
 }): Promise<TemplateManifest> {
+  const { fileName: safeFileName, ext } = parseCustomTemplateFileName(opts.fileName)
+  if (!opts.buffer || opts.buffer.byteLength > MAX_CUSTOM_TEMPLATE_BYTES) {
+    const resolvedLocale = normalizeLocale(opts.locale)
+    throw new Error(translateCore(resolvedLocale, 'Arquivo de template excede o limite de tamanho permitido.'))
+  }
   const id = `custom-${randomUUID().slice(0, 8)}`
-  const relPath = `custom-templates/${id}-${opts.fileName}`
-  await opts.bridge.sessionFiles.write(relPath, opts.buffer)
+  const relPath = `custom-templates/${id}.${ext}`
+  const writeResult = await opts.bridge.sessionFiles.write(relPath, opts.buffer)
+  if (writeResult && writeResult.ok === false) {
+    throw new Error('Não foi possível armazenar o template personalizado.')
+  }
 
   const manifest: TemplateManifest = {
     id,
     toolId: opts.toolId,
-    name: opts.name || opts.fileName,
-    description: `Template personalizado importado (${opts.fileName})`,
+    name: opts.name || safeFileName,
+    description: `Template personalizado importado (${safeFileName})`,
     category: 'personalizado',
     locales: ['pt-BR', 'en-US', 'es', 'fr', 'de', 'it'],
     orientation: opts.toolId === 'pptx' ? 'landscape' : 'portrait',

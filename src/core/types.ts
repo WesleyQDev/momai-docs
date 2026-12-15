@@ -90,6 +90,8 @@ export interface SourceRecord {
   extractedImages?: ExtractedImageRef[]
   lastSyncedAt?: number
   remoteChanged?: boolean
+  /** True when ingestion truncated trailing content at the per-source chunk cap. */
+  truncated?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -107,6 +109,8 @@ export interface SourceChunkRecord {
   contentHash: string
   embedding?: number[] | null
   embeddingModel?: string | null
+  /** Marks chunks whose source was truncated at the chunk retention cap. */
+  sourceTruncated?: boolean
 }
 
 export interface SourceSuggestion {
