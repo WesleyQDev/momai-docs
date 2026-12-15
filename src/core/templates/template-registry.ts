@@ -1,6 +1,7 @@
 import type { BrandKit, DesignTokens, LicenseMetadata, SlotConstraint, TemplateManifest, ToolId } from '../types.ts'
 import { normalizeLocale } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
+import { normalizeSafeColor, safeFontName, sanitizeDesignTokens } from '../util/token-safety.ts'
 
 export const COMMERCIAL_FONTS_LICENSES: Array<{
   family: string
@@ -497,18 +498,22 @@ export class TemplateRegistry {
   }
 
   applyBrandKit(template: TemplateManifest, brandKit?: BrandKit | null): DesignTokens {
-    if (!brandKit) return template.designTokens
+    const base = sanitizeDesignTokens(template.designTokens)
+    if (!brandKit) return base
     const isLegacyDefault =
       brandKit.primaryColor === '#1E3A8A' && brandKit.accentColor === '#7C3AED'
-    if (isLegacyDefault) return template.designTokens
-    return {
-      ...template.designTokens,
-      primary: brandKit.primaryColor || template.designTokens.primary,
-      secondary: brandKit.secondaryColor || template.designTokens.secondary,
-      accent: brandKit.accentColor || template.designTokens.accent,
-      headingFont: brandKit.headingFont || template.designTokens.headingFont,
-      bodyFont: brandKit.bodyFont || template.designTokens.bodyFont
-    }
+    if (isLegacyDefault) return base
+    return sanitizeDesignTokens(
+      {
+        ...base,
+        primary: normalizeSafeColor(brandKit.primaryColor) || base.primary,
+        secondary: normalizeSafeColor(brandKit.secondaryColor) || base.secondary,
+        accent: normalizeSafeColor(brandKit.accentColor) || base.accent,
+        headingFont: safeFontName(brandKit.headingFont) || base.headingFont,
+        bodyFont: safeFontName(brandKit.bodyFont) || base.bodyFont
+      },
+      base
+    )
   }
 }
 

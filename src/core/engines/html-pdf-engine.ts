@@ -9,6 +9,13 @@ import type { BrandKit, DesignTokens, TemplateManifest, ToolId } from '../types.
 import type { DocumentImageAttachment, RenderedBlock } from './docx-pdf-engine.ts'
 import { normalizeLocale } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
+import {
+  escapeCssValue,
+  MAX_IMAGE_DATA_URL_CHARS,
+  sanitizeDesignTokens,
+  sanitizeImageDataUrl,
+  sanitizeLogoDataUrl
+} from '../util/token-safety.ts'
 
 function escapeHtml(str: string): string {
   return String(str || '')
@@ -124,22 +131,23 @@ export async function renderHtmlToPdfBuffer(html: string): Promise<Buffer> {
 }
 
 function buildInlineSvgIcon(kind: 'target' | 'spark' | 'info' | 'check' | 'alert' | 'search', color: string): string {
+  const safeColor = escapeHtml(color)
   if (kind === 'target') {
-    return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="${color}"/></svg>`
+    return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="${safeColor}"/></svg>`
   }
   if (kind === 'spark') {
-    return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.7.6 1 1.4 1 2.3h6c0-.9.3-1.7 1-2.3A7 7 0 0 0 12 2z"/></svg>`
+    return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.7.6 1 1.4 1 2.3h6c0-.9.3-1.7 1-2.3A7 7 0 0 0 12 2z"/></svg>`
   }
   if (kind === 'alert') {
-    return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`
+    return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`
   }
   if (kind === 'search') {
-    return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
+    return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
   }
   if (kind === 'check') {
-    return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`
+    return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`
   }
-  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`
 }
 
 function renderParagraphLines(text: string): string {
@@ -231,6 +239,7 @@ export function buildDocumentHtml(opts: {
 }): string {
   const locale = normalizeLocale(opts.locale)
   const tr = (text: string, vars?: Record<string, string | number>) => translateCore(locale, text, vars)
+  const tokens = sanitizeDesignTokens(opts.tokens)
   const isAbnt = opts.toolId === 'abnt'
   const isApostila = opts.toolId === 'apostila'
   const preset = opts.template.layoutPreset || 'classic'
@@ -245,7 +254,7 @@ export function buildDocumentHtml(opts: {
     : `'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif`
   const uiFont = `'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif`
 
-  const headerLogoDataUrl = opts.brandKit?.headerLogoDataUrl || opts.brandKit?.logoDataUrl || ''
+  const headerLogoDataUrl = sanitizeLogoDataUrl(opts.brandKit?.headerLogoDataUrl || opts.brandKit?.logoDataUrl || '')
   const showLogoInHeader =
     Boolean(headerLogoDataUrl) &&
     (opts.brandKit?.logoInHeader !== undefined
@@ -265,9 +274,15 @@ export function buildDocumentHtml(opts: {
   const runningRight: string = ''
   const runningFooterLeft = escapeHtml(footerText)
 
-  const validAttachments = (opts.attachments || []).filter((att) =>
-    /^data:image\/(png|jpe?g|webp);base64,/i.test(att.base64 || '')
-  )
+  const validAttachments = (opts.attachments || [])
+    .map((att) => ({
+      ...att,
+      base64: sanitizeImageDataUrl(att.base64, {
+        maxChars: MAX_IMAGE_DATA_URL_CHARS,
+        allowedMimes: ['png', 'jpg', 'jpeg', 'webp']
+      })
+    }))
+    .filter((att) => Boolean(att.base64))
 
   const bodyParts: string[] = []
   let insideCover = false
@@ -510,7 +525,7 @@ export function buildDocumentHtml(opts: {
           .filter(Boolean)
         bodyParts.push(`
           <aside class="objectives-strip">
-            <div class="objectives-head">${buildInlineSvgIcon('target', opts.tokens.primary)}<span>${escapeHtml(firstLine.replace(/:$/, ''))}</span></div>
+            <div class="objectives-head">${buildInlineSvgIcon('target', tokens.primary)}<span>${escapeHtml(firstLine.replace(/:$/, ''))}</span></div>
             <ul class="objectives-list">
               ${objItems.map((o) => `<li>${escapeHtml(o)}</li>`).join('')}
             </ul>
@@ -522,7 +537,7 @@ export function buildDocumentHtml(opts: {
       if (isExample) {
         bodyParts.push(`
           <aside class="example-box">
-            <div class="example-tag">${buildInlineSvgIcon('spark', opts.tokens.accent)}<span>${escapeHtml(firstLine.replace(/:$/, ''))}</span></div>
+            <div class="example-tag">${buildInlineSvgIcon('spark', tokens.accent)}<span>${escapeHtml(firstLine.replace(/:$/, ''))}</span></div>
             <div class="example-body">${renderParagraphLines(bodyText)}</div>
           </aside>
         `)
@@ -533,7 +548,7 @@ export function buildDocumentHtml(opts: {
       const isLearnMore = /saiba mais|leia mais|dica|curiosidade|explore/i.test(firstLine)
       const calloutIcon = isAlert ? 'alert' : isLearnMore ? 'search' : 'info'
       const calloutCls = isAlert ? 'callout callout-alert' : isLearnMore ? 'callout callout-learnmore' : 'callout'
-      const iconColor = isAlert ? opts.tokens.accent : opts.tokens.primary
+      const iconColor = isAlert ? tokens.accent : tokens.primary
 
       bodyParts.push(`
         <aside class="${calloutCls}">
@@ -685,7 +700,7 @@ export function buildDocumentHtml(opts: {
           <ul class="checklist-items">
             ${b.checklistItems
           .map(
-            (it) => `<li><span class="chk-box">${buildInlineSvgIcon('check', opts.tokens.accent)}</span><span>${escapeHtml(it)}</span></li>`
+            (it) => `<li><span class="chk-box">${buildInlineSvgIcon('check', tokens.accent)}</span><span>${escapeHtml(it)}</span></li>`
           )
           .join('')}
           </ul>
@@ -713,14 +728,14 @@ export function buildDocumentHtml(opts: {
 <meta charset="utf-8" />
 <style>
   :root {
-    --primary: ${opts.tokens.primary};
-    --secondary: ${opts.tokens.secondary};
-    --accent: ${opts.tokens.accent};
-    --surface: ${opts.tokens.surface};
-    --surface-alt: ${opts.tokens.surfaceAlt};
-    --text: ${opts.tokens.textPrimary === '#0F172A' ? '#1E293B' : opts.tokens.textPrimary};
-    --muted: ${opts.tokens.textMuted};
-    --border: ${opts.tokens.border};
+    --primary: ${escapeCssValue(tokens.primary)};
+    --secondary: ${escapeCssValue(tokens.secondary)};
+    --accent: ${escapeCssValue(tokens.accent)};
+    --surface: ${escapeCssValue(tokens.surface)};
+    --surface-alt: ${escapeCssValue(tokens.surfaceAlt)};
+    --text: ${escapeCssValue(tokens.textPrimary === '#0F172A' ? '#1E293B' : tokens.textPrimary)};
+    --muted: ${escapeCssValue(tokens.textMuted)};
+    --border: ${escapeCssValue(tokens.border)};
     --font-heading: ${headingFont};
     --font-body: ${bodyFont};
     --font-ui: ${uiFont};

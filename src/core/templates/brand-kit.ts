@@ -5,6 +5,13 @@ import type { BrandKit, HostBridge } from '../types.ts'
 import { analyzeLetterheadFile, type LetterheadAnalysis } from '../engines/letterhead-engine.ts'
 import { DOCS_LOCALES, normalizeLocale, type DocsLocale } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
+import {
+  createBoundedUnzipFilter,
+  MAX_BRAND_LOGO_BYTES,
+  safeFontName,
+  sanitizeBrandKit,
+  sanitizeLogoDataUrl
+} from '../util/token-safety.ts'
 
 export function createDefaultBrandKit(projectId: string, institutionName = '', locale?: DocsLocale): BrandKit {
   return {
@@ -42,11 +49,11 @@ export async function getBrandKitForProject(
 }
 
 export async function saveBrandKit(bridge: HostBridge, kit: BrandKit): Promise<BrandKit> {
-  const updated: BrandKit = {
+  const updated: BrandKit = sanitizeBrandKit({
     ...kit,
     id: kit.id || `brand-${randomUUID().slice(0, 8)}`,
     updatedAt: Date.now()
-  }
+  })
   await bridge.collections.upsert('brand_kits', updated as unknown as Record<string, unknown>)
   return updated
 }
@@ -113,7 +120,7 @@ function extractDocxLogoDataUrl(files: Record<string, Uint8Array>): string {
     if (!bytes || bytes.byteLength === 0 || bytes.byteLength > 750 * 1024) continue
     const ext = (mediaPath.split('.').pop() || 'png').toLowerCase()
     const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png'
-    return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`
+    return sanitizeLogoDataUrl(`data:${mime};base64,${Buffer.from(bytes).toString('base64')}`)
   }
 
   return ''
@@ -139,8 +146,8 @@ function extractDocxVisualTokens(files: Record<string, Uint8Array>): {
 
     const majorFont = /<a:majorFont>[\s\S]*?<a:latin\s+typeface=["']([^"']+)["']/i.exec(themeXml)
     const minorFont = /<a:minorFont>[\s\S]*?<a:latin\s+typeface=["']([^"']+)["']/i.exec(themeXml)
-    if (majorFont?.[1]) headingFont = majorFont[1].trim()
-    if (minorFont?.[1]) bodyFont = minorFont[1].trim()
+    if (majorFont?.[1]) headingFont = safeFontName(majorFont[1])
+    if (minorFont?.[1]) bodyFont = safeFontName(minorFont[1])
   }
 
   if (!primaryColor || !accentColor) {
@@ -182,25 +189,43 @@ export async function extractBrandKitFromDocument(opts: {
   locale?: DocsLocale
 }): Promise<ExtractedBrandResult> {
   const base = opts.existing
-    ? { ...opts.existing, projectId: opts.projectId }
+    ? sanitizeBrandKit({ ...opts.existing, projectId: opts.projectId })
     : createDefaultBrandKit(opts.projectId, '', opts.locale)
 
   const ext = (opts.fileName.split('.').pop() || '').toLowerCase()
+  const isImageInput = ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp'
 
-  if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp') {
+  if (isImageInput) {
+    if (opts.buffer.byteLength > MAX_BRAND_LOGO_BYTES) {
+      return { brandKit: base, analysis: null }
+    }
     const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png'
-    const dataUrl = `data:${mime};base64,${opts.buffer.toString('base64')}`
+    const dataUrl = sanitizeLogoDataUrl(`data:${mime};base64,${opts.buffer.toString('base64')}`)
     return {
-      brandKit: {
+      brandKit: sanitizeBrandKit({
         ...base,
-        logoDataUrl: dataUrl,
-        headerLogoDataUrl: dataUrl,
-        logoInHeader: true,
-        logoPlacement: 'header',
+        ...(dataUrl
+          ? { logoDataUrl: dataUrl, headerLogoDataUrl: dataUrl, logoInHeader: true, logoPlacement: 'header' as const }
+          : {}),
         updatedAt: Date.now()
-      },
+      }),
       analysis: null
     }
+  }
+
+  const boundedUnzip = createBoundedUnzipFilter()
+  if (ext !== 'pdf') {
+    // Preflight central-directory limits before handing the archive to any other
+    // parser (e.g. letterhead analysis), so zip bombs are rejected without inflating.
+    const preflight = createBoundedUnzipFilter()
+    preflight.assertCompressedSize(opts.buffer.byteLength)
+    unzipSync(new Uint8Array(opts.buffer), {
+      filter: (file) => {
+        preflight.filter(file)
+        return false
+      }
+    })
+    boundedUnzip.assertCompressedSize(opts.buffer.byteLength)
   }
 
   let analysis: LetterheadAnalysis | null = null
@@ -241,20 +266,20 @@ export async function extractBrandKitFromDocument(opts: {
     }
 
     return {
-      brandKit: {
+      brandKit: sanitizeBrandKit({
         ...base,
         name: institutionName || base.name,
         institutionName,
         headerText,
         footerText,
         updatedAt: Date.now()
-      },
+      }),
       analysis
     }
   }
 
-  // DOCX extraction
-  const files = unzipSync(new Uint8Array(opts.buffer))
+  // DOCX extraction (bounded: rejects zip bombs before decompression)
+  const files = unzipSync(new Uint8Array(opts.buffer), { filter: boundedUnzip.filter })
   const headerKeys = Object.keys(files).filter((k) => /^word\/header\d*\.xml$/i.test(k)).sort()
   const footerKeys = Object.keys(files).filter((k) => /^word\/footer\d*\.xml$/i.test(k)).sort()
 
@@ -274,23 +299,24 @@ export async function extractBrandKitFromDocument(opts: {
   const logoDataUrl = extractDocxLogoDataUrl(files) || base.headerLogoDataUrl || base.logoDataUrl || ''
   const tokens = extractDocxVisualTokens(files)
 
+  const safeLogoDataUrl = sanitizeLogoDataUrl(logoDataUrl)
   return {
-    brandKit: {
+    brandKit: sanitizeBrandKit({
       ...base,
       name: institutionName || base.name,
       institutionName,
       headerText: headerText || base.headerText || '',
       footerText: footerText || base.footerText || '',
-      logoDataUrl: logoDataUrl || undefined,
-      headerLogoDataUrl: logoDataUrl || undefined,
-      logoInHeader: logoDataUrl ? true : base.logoInHeader,
-      logoPlacement: logoDataUrl ? 'header' : base.logoPlacement,
+      logoDataUrl: safeLogoDataUrl || undefined,
+      headerLogoDataUrl: safeLogoDataUrl || undefined,
+      logoInHeader: safeLogoDataUrl ? true : base.logoInHeader,
+      logoPlacement: safeLogoDataUrl ? 'header' : base.logoPlacement,
       primaryColor: tokens.primaryColor || base.primaryColor,
       accentColor: tokens.accentColor || base.accentColor,
       headingFont: tokens.headingFont || base.headingFont,
       bodyFont: tokens.bodyFont || base.bodyFont,
       updatedAt: Date.now()
-    },
+    }),
     analysis
   }
 }

@@ -17,6 +17,11 @@ import {
 import { fetchWikimediaImageDataUrl } from '../media/wikimedia-image.ts'
 import { normalizeLocale, type DocsLocale } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
+import {
+  MAX_IMAGE_DATA_URL_CHARS,
+  sanitizeDesignTokens,
+  sanitizeImageDataUrl
+} from '../util/token-safety.ts'
 
 export type VideoSceneComponent =
   | 'TitleHeroScene'
@@ -191,14 +196,20 @@ export function renderSceneSvg(opts: {
   const isVertical = opts.aspectRatio === '9:16'
   const w = isVertical ? 1080 : 1280
   const h = isVertical ? 1920 : 720
-  const { scene, tokens } = opts
+  const { scene } = opts
+  const tokens = sanitizeDesignTokens(opts.tokens)
+  const safeImageDataUrl =
+    sanitizeImageDataUrl(scene.imageDataUrl, {
+      maxChars: MAX_IMAGE_DATA_URL_CHARS,
+      allowedMimes: ['png', 'jpg', 'jpeg', 'webp']
+    }) || ''
   const preset: LayoutPreset = opts.layoutPreset || 'executive'
   const revealLimit = opts.revealCount ?? Number.POSITIVE_INFINITY
   const showEl = (idx: number) => idx < revealLimit
   const cleanHeading = stripSourceTag(scene.heading)
   const items = (scene.items || []).slice(0, 6).map(stripSourceTag).filter(Boolean)
   const metrics = (scene.metrics || []).slice(0, 4)
-  const hasImage = Boolean(scene.imageDataUrl && /^data:image\//i.test(scene.imageDataUrl))
+  const hasImage = Boolean(safeImageDataUrl)
   const clipId = `scene-img-clip-${opts.sceneIndex}`
 
   const imgBox = isVertical
@@ -208,7 +219,7 @@ export function renderSceneSvg(opts: {
   const renderImageFrame = (box: { x: number; y: number; w: number; h: number }, revealIdx = 99) =>
     hasImage && showEl(revealIdx)
       ? `<defs><clipPath id="${clipId}"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="14"/></clipPath></defs>` +
-        `<image href="${escapeXml(scene.imageDataUrl!)}" x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" preserveAspectRatio="xMidYMid meet" clip-path="url(#${clipId})"/>`
+        `<image href="${escapeXml(safeImageDataUrl)}" x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" preserveAspectRatio="xMidYMid meet" clip-path="url(#${clipId})"/>`
       : ''
 
   const textColWidth = hasImage && !isVertical ? Math.round(w * 0.5) : w - 160
@@ -234,7 +245,7 @@ export function renderSceneSvg(opts: {
     const titleSvg = titleLines
       .map(
         (line, i) =>
-          `<text x="${coverLeft}" y="${titleStartY + i * titleLineH}" font-size="${titleFontSize}" font-weight="800" fill="${tokens.primary}">${escapeXml(line)}</text>`
+          `<text x="${coverLeft}" y="${titleStartY + i * titleLineH}" font-size="${titleFontSize}" font-weight="800" fill="${escapeXml(tokens.primary)}">${escapeXml(line)}</text>`
       )
       .join('')
     const subStartY = titleStartY + titleLines.length * titleLineH + 22
@@ -242,18 +253,18 @@ export function renderSceneSvg(opts: {
       ? subLines
           .map(
             (line, i) =>
-              `<text x="${coverLeft}" y="${subStartY + i * Math.round(subFontSize * 1.45)}" font-size="${subFontSize}" font-weight="400" fill="${tokens.textMuted}">${escapeXml(line)}</text>`
+              `<text x="${coverLeft}" y="${subStartY + i * Math.round(subFontSize * 1.45)}" font-size="${subFontSize}" font-weight="400" fill="${escapeXml(tokens.textMuted)}">${escapeXml(line)}</text>`
           )
           .join('')
       : ''
 
     body = `
-      <circle cx="${w - 80}" cy="110" r="220" fill="${tokens.accent}" opacity="0.06"/>
-      <circle cx="${w - 190}" cy="${h - 40}" r="140" fill="${tokens.primary}" opacity="0.05"/>
-      <rect x="${coverLeft}" y="${badgeY}" width="164" height="32" rx="16" fill="${tokens.accent}" opacity="0.14"/>
-      <text x="${coverLeft + 82}" y="${badgeY + 21}" text-anchor="middle" font-size="13" font-weight="700" letter-spacing="1.2" fill="${tokens.accent}">${escapeXml(tr('APRESENTAÇÃO'))}</text>
+      <circle cx="${w - 80}" cy="110" r="220" fill="${escapeXml(tokens.accent)}" opacity="0.06"/>
+      <circle cx="${w - 190}" cy="${h - 40}" r="140" fill="${escapeXml(tokens.primary)}" opacity="0.05"/>
+      <rect x="${coverLeft}" y="${badgeY}" width="164" height="32" rx="16" fill="${escapeXml(tokens.accent)}" opacity="0.14"/>
+      <text x="${coverLeft + 82}" y="${badgeY + 21}" text-anchor="middle" font-size="13" font-weight="700" letter-spacing="1.2" fill="${escapeXml(tokens.accent)}">${escapeXml(tr('APRESENTAÇÃO'))}</text>
       ${titleSvg}
-      <rect x="${coverLeft}" y="${titleStartY + titleLines.length * titleLineH - 12}" width="84" height="5" rx="2.5" fill="${tokens.accent}"/>
+      <rect x="${coverLeft}" y="${titleStartY + titleLines.length * titleLineH - 12}" width="84" height="5" rx="2.5" fill="${escapeXml(tokens.accent)}"/>
       ${subSvg}
       ${renderImageFrame(imgBox, 1)}
     `
@@ -261,7 +272,7 @@ export function renderSceneSvg(opts: {
     body = showEl(0)
       ? `
       <defs><clipPath id="${clipId}"><rect x="80" y="140" width="${w - 160}" height="${h - 215}" rx="16"/></clipPath></defs>
-      <image href="${escapeXml(scene.imageDataUrl!)}" x="80" y="140" width="${w - 160}" height="${h - 215}" preserveAspectRatio="xMidYMid meet" clip-path="url(#${clipId})"/>
+      <image href="${escapeXml(safeImageDataUrl)}" x="80" y="140" width="${w - 160}" height="${h - 215}" preserveAspectRatio="xMidYMid meet" clip-path="url(#${clipId})"/>
     `
       : ''
   } else if (scene.component === 'MetricCounterGridScene' && metrics.length > 0) {
@@ -279,9 +290,9 @@ export function renderSceneSvg(opts: {
           const y = 165 + row * 175
           const labelLines = wrapSvgText(m.label, Math.max(18, Math.floor((cardW - 16) / 12)), 2)
           return `
-            <rect x="${x}" y="${y}" width="56" height="5" rx="2.5" fill="${tokens.accent}"/>
-            <text x="${x}" y="${y + 56}" font-size="44" font-weight="800" fill="${tokens.accent}">${escapeXml(m.value)}</text>
-            ${labelLines.map((l, li) => `<text x="${x}" y="${y + 92 + li * 26}" font-size="21" fill="${tokens.textPrimary}">${escapeXml(l)}</text>`).join('')}
+            <rect x="${x}" y="${y}" width="56" height="5" rx="2.5" fill="${escapeXml(tokens.accent)}"/>
+            <text x="${x}" y="${y + 56}" font-size="44" font-weight="800" fill="${escapeXml(tokens.accent)}">${escapeXml(m.value)}</text>
+            ${labelLines.map((l, li) => `<text x="${x}" y="${y + 92 + li * 26}" font-size="21" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
           `
         })
         .join('') + renderImageFrame(imgBox, visibleMetrics.length)
@@ -291,9 +302,9 @@ export function renderSceneSvg(opts: {
     body =
       (showEl(0)
         ? `
-      <rect x="80" y="185" width="8" height="260" rx="4" fill="${tokens.accent}"/>
-      ${qLines.map((l, i) => `<text x="116" y="${235 + i * 42}" font-size="28" font-style="italic" fill="${tokens.textPrimary}">${escapeXml(l)}</text>`).join('')}
-      <text x="116" y="435" font-size="21" font-weight="700" fill="${tokens.primary}">- ${escapeXml(scene.quote.author || tr('Referência'))}</text>
+      <rect x="80" y="185" width="8" height="260" rx="4" fill="${escapeXml(tokens.accent)}"/>
+      ${qLines.map((l, i) => `<text x="116" y="${235 + i * 42}" font-size="28" font-style="italic" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
+      <text x="116" y="435" font-size="21" font-weight="700" fill="${escapeXml(tokens.primary)}">- ${escapeXml(scene.quote.author || tr('Referência'))}</text>
     `
         : '') + renderImageFrame(imgBox, 1)
   } else if (scene.component === 'BarChartScene' && metrics.length > 0) {
@@ -313,10 +324,10 @@ export function renderSceneSvg(opts: {
           const ratio = Math.max(0.12, Math.min(1, numericVals[idx] / maxVal))
           const barW = Math.round(barMaxW * ratio)
           return `
-            <text x="80" y="${y + 24}" font-size="21" font-weight="600" fill="${tokens.textPrimary}">${escapeXml(m.label.slice(0, 44))}</text>
-            <rect x="80" y="${y + 40}" width="${barMaxW}" height="14" rx="7" fill="${tokens.border}" opacity="0.4"/>
-            <rect x="80" y="${y + 40}" width="${barW}" height="14" rx="7" fill="${tokens.accent}"/>
-            <text x="${80 + barMaxW + 24}" y="${y + 53}" font-size="22" font-weight="800" fill="${tokens.primary}">${escapeXml(m.value)}</text>
+            <text x="80" y="${y + 24}" font-size="21" font-weight="600" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(m.label.slice(0, 44))}</text>
+            <rect x="80" y="${y + 40}" width="${barMaxW}" height="14" rx="7" fill="${escapeXml(tokens.border)}" opacity="0.4"/>
+            <rect x="80" y="${y + 40}" width="${barW}" height="14" rx="7" fill="${escapeXml(tokens.accent)}"/>
+            <text x="${80 + barMaxW + 24}" y="${y + 53}" font-size="22" font-weight="800" fill="${escapeXml(tokens.primary)}">${escapeXml(m.value)}</text>
           `
         })
         .join('') + renderImageFrame(imgBox, visibleMetrics.length)
@@ -334,7 +345,7 @@ export function renderSceneSvg(opts: {
       .map((_, idx) => {
         if (!showEl(idx)) return ''
         const c = coords[idx]
-        return `<line x1="${centerX}" y1="${centerY}" x2="${c.lineX}" y2="${c.lineY}" stroke="${tokens.accent}" stroke-width="2.5" opacity="0.5"/>`
+        return `<line x1="${centerX}" y1="${centerY}" x2="${c.lineX}" y2="${c.lineY}" stroke="${escapeXml(tokens.accent)}" stroke-width="2.5" opacity="0.5"/>`
       })
       .join('')
     const nodesSvg = branches
@@ -344,8 +355,8 @@ export function renderSceneSvg(opts: {
         const lines = wrapSvgText(it, 26, 2)
         const ty = lines.length > 1 ? c.y + 42 : c.y + 56
         return `
-          <rect x="${c.x}" y="${c.y}" width="8" height="84" rx="4" fill="${tokens.accent}"/>
-          ${lines.map((l, li) => `<text x="${c.x + 24}" y="${ty + li * 25}" font-size="20" fill="${tokens.textPrimary}">${escapeXml(l)}</text>`).join('')}
+          <rect x="${c.x}" y="${c.y}" width="8" height="84" rx="4" fill="${escapeXml(tokens.accent)}"/>
+          ${lines.map((l, li) => `<text x="${c.x + 24}" y="${ty + li * 25}" font-size="20" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
         `
       })
       .join('')
@@ -354,7 +365,7 @@ export function renderSceneSvg(opts: {
     body = `
       ${linesSvg}
       ${nodesSvg}
-      <circle cx="${centerX}" cy="${centerY}" r="94" fill="${tokens.primary}"/>
+      <circle cx="${centerX}" cy="${centerY}" r="94" fill="${escapeXml(tokens.primary)}"/>
       ${rootLines.map((l, li) => `<text x="${centerX}" y="${rootY + li * 24}" text-anchor="middle" font-size="19" font-weight="700" fill="#FFFFFF">${escapeXml(l)}</text>`).join('')}
     `
   } else if (scene.component === 'ComparisonSplitScene' && items.length >= 2) {
@@ -376,10 +387,10 @@ export function renderSceneSvg(opts: {
           if (!showEl(offsetIdx + idx)) return ''
           const lines = wrapSvgText(it, maxChars, maxLines)
           const ry = colY + 62 + idx * (sparse ? 130 : 98)
-          return `<circle cx="${x + 34}" cy="${ry - 6}" r="7" fill="${accentBar}"/>${lines.map((l, li) => `<text x="${x + 56}" y="${ry + li * lineH}" font-size="${fontSize}" fill="${tokens.textPrimary}">${escapeXml(l)}</text>`).join('')}`
+          return `<circle cx="${x + 34}" cy="${ry - 6}" r="7" fill="${escapeXml(accentBar)}"/>${lines.map((l, li) => `<text x="${x + 56}" y="${ry + li * lineH}" font-size="${fontSize}" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}`
         })
         .join('')
-      return `<rect x="${x}" y="${colY}" width="${colW}" height="${colH}" rx="20" fill="${tokens.surfaceAlt}" opacity="0.72"/><rect x="${x}" y="${colY}" width="110" height="5" rx="2.5" fill="${accentBar}"/>${rows}`
+      return `<rect x="${x}" y="${colY}" width="${colW}" height="${colH}" rx="20" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.72"/><rect x="${x}" y="${colY}" width="110" height="5" rx="2.5" fill="${escapeXml(accentBar)}"/>${rows}`
     }
     body =
       renderCol(leftItems, 80, tokens.primary, 0) +
@@ -392,8 +403,8 @@ export function renderSceneSvg(opts: {
     const startY = sparse ? 235 : 185
     const lineEndY = startY + Math.max(0, listItems.length - 1) * stepY
     body =
-      (!hasImage ? `<circle cx="${w - 90}" cy="${h - 90}" r="160" fill="${tokens.accent}" opacity="0.05"/>` : '') +
-      `<line x1="104" y1="${startY}" x2="104" y2="${lineEndY}" stroke="${tokens.border}" stroke-width="3"/>` +
+      (!hasImage ? `<circle cx="${w - 90}" cy="${h - 90}" r="160" fill="${escapeXml(tokens.accent)}" opacity="0.05"/>` : '') +
+      `<line x1="104" y1="${startY}" x2="104" y2="${lineEndY}" stroke="${escapeXml(tokens.border)}" stroke-width="3"/>` +
       listItems
         .map((it, idx) => {
           if (!showEl(idx)) return ''
@@ -401,9 +412,9 @@ export function renderSceneSvg(opts: {
           const lines = wrapSvgText(it, maxChars, sparse ? 3 : 2)
           const textY = lines.length > 1 ? y - 8 : y + 7
           return `
-            <circle cx="104" cy="${y}" r="22" fill="${tokens.accent}"/>
+            <circle cx="104" cy="${y}" r="22" fill="${escapeXml(tokens.accent)}"/>
             <text x="104" y="${y + 7}" text-anchor="middle" font-size="18" font-weight="700" fill="#FFFFFF">${idx + 1}</text>
-            ${lines.map((l, li) => `<text x="150" y="${textY + li * 30}" font-size="${sparse ? 25 : 22}" fill="${tokens.textPrimary}">${escapeXml(l)}</text>`).join('')}
+            ${lines.map((l, li) => `<text x="150" y="${textY + li * 30}" font-size="${sparse ? 25 : 22}" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
           `
         })
         .join('') +
@@ -417,15 +428,15 @@ export function renderSceneSvg(opts: {
     const startY = sparse ? 235 : 185
     const fontSize = sparse ? 26 : 23
     body =
-      (!hasImage ? `<circle cx="${w - 90}" cy="${h - 90}" r="160" fill="${tokens.accent}" opacity="0.05"/><circle cx="${w - 220}" cy="${h - 40}" r="90" fill="${tokens.primary}" opacity="0.04"/>` : '') +
+      (!hasImage ? `<circle cx="${w - 90}" cy="${h - 90}" r="160" fill="${escapeXml(tokens.accent)}" opacity="0.05"/><circle cx="${w - 220}" cy="${h - 40}" r="90" fill="${escapeXml(tokens.primary)}" opacity="0.04"/>` : '') +
       visible
         .map((it, idx) => {
           if (!showEl(idx)) return ''
           const y = startY + idx * stepY
           const lines = wrapSvgText(it, maxChars, sparse ? 3 : 2)
           return `
-            <circle cx="92" cy="${y - 7}" r="6.5" fill="${tokens.accent}"/>
-            ${lines.map((l, li) => `<text x="118" y="${y + li * (fontSize + 7)}" font-size="${fontSize}" fill="${tokens.textPrimary}">${escapeXml(l)}</text>`).join('')}
+            <circle cx="92" cy="${y - 7}" r="6.5" fill="${escapeXml(tokens.accent)}"/>
+            ${lines.map((l, li) => `<text x="118" y="${y + li * (fontSize + 7)}" font-size="${fontSize}" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
           `
         })
         .join('') + renderImageFrame(imgBox, visible.length)
@@ -468,14 +479,14 @@ export function renderSceneSvg(opts: {
 
   const themeBackdrop =
     preset === 'tech_dark'
-      ? `<circle cx="${w - 110}" cy="160" r="140" fill="${tokens.accent}" opacity="0.08"/><rect x="32" y="132" width="24" height="3" fill="${tokens.accent}"/><rect x="${w - 56}" y="${h - 48}" width="24" height="3" fill="${tokens.primary}"/>`
+      ? `<circle cx="${w - 110}" cy="160" r="140" fill="${escapeXml(tokens.accent)}" opacity="0.08"/><rect x="32" y="132" width="24" height="3" fill="${escapeXml(tokens.accent)}"/><rect x="${w - 56}" y="${h - 48}" width="24" height="3" fill="${escapeXml(tokens.primary)}"/>`
       : preset === 'playful' || preset === 'whiteboard'
-        ? `<circle cx="${w - 90}" cy="${h - 90}" r="110" fill="${tokens.accent}" opacity="0.12"/><circle cx="70" cy="${h - 70}" r="60" fill="${tokens.primary}" opacity="0.08"/><rect x="24" y="24" width="${w - 48}" height="${h - 48}" rx="28" fill="none" stroke="${tokens.border}" stroke-width="2"/>`
+        ? `<circle cx="${w - 90}" cy="${h - 90}" r="110" fill="${escapeXml(tokens.accent)}" opacity="0.12"/><circle cx="70" cy="${h - 70}" r="60" fill="${escapeXml(tokens.primary)}" opacity="0.08"/><rect x="24" y="24" width="${w - 48}" height="${h - 48}" rx="28" fill="none" stroke="${escapeXml(tokens.border)}" stroke-width="2"/>`
         : preset === 'modern'
-          ? `<rect x="${w - 280}" y="0" width="280" height="${h}" fill="${tokens.surfaceAlt}" opacity="0.45"/><circle cx="${w - 140}" cy="180" r="95" fill="${tokens.accent}" opacity="0.12"/>`
+          ? `<rect x="${w - 280}" y="0" width="280" height="${h}" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.45"/><circle cx="${w - 140}" cy="180" r="95" fill="${escapeXml(tokens.accent)}" opacity="0.12"/>`
           : preset === 'editorial'
-            ? `<line x1="80" y1="114" x2="${w - 80}" y2="114" stroke="${tokens.accent}" stroke-width="2"/>`
-            : `<rect x="0" y="108" width="${w}" height="4" fill="${tokens.accent}" opacity="0.75"/>`
+            ? `<line x1="80" y1="114" x2="${w - 80}" y2="114" stroke="${escapeXml(tokens.accent)}" stroke-width="2"/>`
+            : `<rect x="0" y="108" width="${w}" height="4" fill="${escapeXml(tokens.accent)}" opacity="0.75"/>`
 
   const fittedHeader = fitSvgTextLines(cleanHeading, isVertical ? 36 : 54, 2)
   const headerFontSize = Math.round(31 * Math.max(0.76, fittedHeader.scale))
@@ -484,22 +495,22 @@ export function renderSceneSvg(opts: {
   const headerChrome = isCover
     ? ''
     : `
-    <rect x="0" y="0" width="${w}" height="110" fill="${tokens.surfaceAlt}"/>
+    <rect x="0" y="0" width="${w}" height="110" fill="${escapeXml(tokens.surfaceAlt)}"/>
     ${themeBackdrop}
     ${fittedHeader.lines
       .map(
         (line, li) =>
-          `<text x="80" y="${headerStartY + li * Math.round(headerFontSize * 1.22)}" font-size="${headerFontSize}" font-weight="700" fill="${tokens.primary}">${escapeXml(line)}</text>`
+          `<text x="80" y="${headerStartY + li * Math.round(headerFontSize * 1.22)}" font-size="${headerFontSize}" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(line)}</text>`
       )
       .join('')}
   `
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="Segoe UI, Arial, DejaVu Sans, Liberation Sans, sans-serif">
-    <rect width="${w}" height="${h}" fill="${tokens.surface}"/>
+    <rect width="${w}" height="${h}" fill="${escapeXml(tokens.surface)}"/>
     ${headerChrome}
     ${body}
-    <rect x="0" y="${h - 6}" width="${w}" height="6" fill="${tokens.border}" opacity="0.45"/>
-    <rect x="0" y="${h - 6}" width="${progressW}" height="6" fill="${tokens.accent}"/>
+    <rect x="0" y="${h - 6}" width="${w}" height="6" fill="${escapeXml(tokens.border)}" opacity="0.45"/>
+    <rect x="0" y="${h - 6}" width="${progressW}" height="6" fill="${escapeXml(tokens.accent)}"/>
     ${subtitleOverlay}
   </svg>`
 }
@@ -684,6 +695,7 @@ export async function renderVideoArtifact(opts: {
 }> {
   const locale = normalizeLocale(opts.locale)
   const tr = (text: string, vars?: Record<string, string | number>) => translateCore(locale, text, vars)
+  const tokens = sanitizeDesignTokens(opts.tokens)
   const tts = opts.tts || createHostTtsClient()
   const config = await tts.getConfig().catch(() => ({ engine: 'phonon', voice: '', speed: 1.0 }))
   const isDialogue =
@@ -704,15 +716,24 @@ export async function renderVideoArtifact(opts: {
       : [{ id: 's1', component: 'TitleHeroScene', heading: opts.title, narration: opts.title }]
 
   const attachmentImages = (opts.attachments || [])
-    .map((a) => String(a?.base64 || ''))
-    .filter((b) => /^data:image\/(png|jpe?g|webp);base64,/i.test(b))
+    .map((a) =>
+      sanitizeImageDataUrl(a?.base64, {
+        maxChars: MAX_IMAGE_DATA_URL_CHARS,
+        allowedMimes: ['png', 'jpg', 'jpeg', 'webp']
+      })
+    )
+    .filter((b) => Boolean(b))
   let attachmentCursor = 0
   const usedRemoteUrls = new Set<string>()
 
   const scenes: VideoScene[] = await Promise.all(
     baseScenes.map(async (scene, idx) => {
-      if (scene.imageDataUrl && /^data:image\//i.test(scene.imageDataUrl)) {
-        return scene
+      const safeSceneImage = sanitizeImageDataUrl(scene.imageDataUrl, {
+        maxChars: MAX_IMAGE_DATA_URL_CHARS,
+        allowedMimes: ['png', 'jpg', 'jpeg', 'webp']
+      })
+      if (safeSceneImage) {
+        return { ...scene, imageDataUrl: safeSceneImage }
       }
       if (attachmentCursor < attachmentImages.length) {
         return { ...scene, imageDataUrl: attachmentImages[attachmentCursor++] }
@@ -737,7 +758,7 @@ export async function renderVideoArtifact(opts: {
   const previewSvgs = scenes.map((scene, idx) =>
     renderSceneSvg({
       scene,
-      tokens: opts.tokens,
+      tokens: tokens,
       aspectRatio: opts.aspectRatio,
       sceneIndex: idx,
       totalScenes: scenes.length,
@@ -749,7 +770,7 @@ export async function renderVideoArtifact(opts: {
   )
 
   const { report } = runVisualQA({
-    tokens: opts.tokens,
+    tokens: tokens,
     pages: scenes.map((s, idx) => ({
       index: idx,
       label: tr('Cena {number}', { number: idx + 1 }),
@@ -813,7 +834,7 @@ export async function renderVideoArtifact(opts: {
       cursorMs += durMs
 
       const durSec = Math.max(1.5, durMs / 1000)
-      const bgHex = normalizeFfmpegColor(opts.tokens.surface, '#FFFFFF')
+      const bgHex = normalizeFfmpegColor(tokens.surface, '#FFFFFF')
       const audPath = path.join(tmpDir, `scene-${i}.${mimeType.includes('wav') ? 'wav' : 'mp3'}`)
       const clipPath = path.join(tmpDir, `clip-${i}.mp4`)
       fs.writeFileSync(audPath, audioBuf)
@@ -846,7 +867,7 @@ export async function renderVideoArtifact(opts: {
             ? previewSvgs[i]
             : renderSceneSvg({
                 scene,
-                tokens: opts.tokens,
+                tokens: tokens,
                 aspectRatio: opts.aspectRatio,
                 sceneIndex: i,
                 totalScenes: scenes.length,

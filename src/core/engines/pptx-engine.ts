@@ -5,6 +5,12 @@ import { normalizeLocale } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
 import { runVisualQA, type VisualPageMetric } from '../qa/visual-qa.ts'
 import { searchWikimediaImages } from '../media/wikimedia-image.ts'
+import {
+  MAX_IMAGE_DATA_URL_CHARS,
+  parseImageDataUrl,
+  sanitizeDesignTokens,
+  sanitizeImageDataUrl
+} from '../util/token-safety.ts'
 
 type ResolvedSlideLayout =
   | 'chart'
@@ -155,12 +161,14 @@ export async function renderPptxAndPdf(opts: {
     })
   })
 
-  const { report, adjustedTokens } = runVisualQA({
-    tokens: opts.tokens,
+  const safeInputTokens = sanitizeDesignTokens(opts.tokens)
+  const { report, adjustedTokens: qaAdjustedTokens } = runVisualQA({
+    tokens: safeInputTokens,
     pages: qaMetrics,
     autoRepair: true,
     locale
   })
+  const adjustedTokens = sanitizeDesignTokens(qaAdjustedTokens, safeInputTokens)
 
   const pptx = new PptxGenJS()
   pptx.layout = 'LAYOUT_16x9'
@@ -234,29 +242,29 @@ export async function renderPptxAndPdf(opts: {
 
   const coverDecorSvg =
     preset === 'modern'
-      ? `<rect x="690" y="0" width="270" height="540" fill="${adjustedTokens.surfaceAlt}"/><circle cx="825" cy="210" r="88" fill="${adjustedTokens.accent}" opacity="0.16"/><rect x="84" y="420" width="180" height="6" rx="3" fill="${adjustedTokens.accent}"/>`
+      ? `<rect x="690" y="0" width="270" height="540" fill="${escapeXml(adjustedTokens.surfaceAlt)}"/><circle cx="825" cy="210" r="88" fill="${escapeXml(adjustedTokens.accent)}" opacity="0.16"/><rect x="84" y="420" width="180" height="6" rx="3" fill="${escapeXml(adjustedTokens.accent)}"/>`
       : preset === 'tech_dark'
-        ? `<rect x="84" y="155" width="120" height="5" rx="2" fill="${adjustedTokens.primary}"/><rect x="660" y="84" width="240" height="372" rx="16" fill="${adjustedTokens.surfaceAlt}" stroke="${adjustedTokens.accent}" stroke-width="1.5"/>`
+        ? `<rect x="84" y="155" width="120" height="5" rx="2" fill="${escapeXml(adjustedTokens.primary)}"/><rect x="660" y="84" width="240" height="372" rx="16" fill="${escapeXml(adjustedTokens.surfaceAlt)}" stroke="${escapeXml(adjustedTokens.accent)}" stroke-width="1.5"/>`
         : preset === 'editorial' || preset === 'academic'
-          ? `<rect x="84" y="72" width="792" height="2" fill="${adjustedTokens.primary}"/><rect x="84" y="468" width="792" height="2" fill="${adjustedTokens.accent}"/>`
+          ? `<rect x="84" y="72" width="792" height="2" fill="${escapeXml(adjustedTokens.primary)}"/><rect x="84" y="468" width="792" height="2" fill="${escapeXml(adjustedTokens.accent)}"/>`
           : preset === 'playful' || preset === 'whiteboard'
-            ? `<rect x="44" y="44" width="872" height="452" rx="22" fill="${adjustedTokens.surfaceAlt}" stroke="${adjustedTokens.accent}" stroke-width="2.5"/><circle cx="835" cy="115" r="36" fill="${adjustedTokens.primary}" opacity="0.18"/>`
+            ? `<rect x="44" y="44" width="872" height="452" rx="22" fill="${escapeXml(adjustedTokens.surfaceAlt)}" stroke="${escapeXml(adjustedTokens.accent)}" stroke-width="2.5"/><circle cx="835" cy="115" r="36" fill="${escapeXml(adjustedTokens.primary)}" opacity="0.18"/>`
             : preset === 'minimal'
-              ? `<rect x="60" y="175" width="6" height="140" rx="3" fill="${adjustedTokens.primary}"/>`
-              : `<rect x="84" y="132" width="96" height="5" rx="2.5" fill="${adjustedTokens.accent}"/>`
+              ? `<rect x="60" y="175" width="6" height="140" rx="3" fill="${escapeXml(adjustedTokens.primary)}"/>`
+              : `<rect x="84" y="132" width="96" height="5" rx="2.5" fill="${escapeXml(adjustedTokens.accent)}"/>`
 
   const coverTitleLines = wrapSlideLines(cleanTitle, 32, 3)
   const coverSubLines = cleanSubtitle ? wrapSlideLines(cleanSubtitle, 58, 3) : []
   const previewSvgs: string[] = [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="100%"><rect width="960" height="540" fill="${adjustedTokens.surface}"/>${coverDecorSvg}${coverTitleLines
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="100%"><rect width="960" height="540" fill="${escapeXml(adjustedTokens.surface)}"/>${coverDecorSvg}${coverTitleLines
       .map(
         (line, li) =>
-          `<text x="84" y="${198 + li * 40}" font-size="32" font-weight="700" fill="${adjustedTokens.primary}">${escapeXml(line)}</text>`
+          `<text x="84" y="${198 + li * 40}" font-size="32" font-weight="700" fill="${escapeXml(adjustedTokens.primary)}">${escapeXml(line)}</text>`
       )
       .join('')}${coverSubLines
       .map(
         (line, si) =>
-          `<text x="84" y="${218 + coverTitleLines.length * 40 + si * 24}" font-size="17" fill="${adjustedTokens.textMuted}">${escapeXml(line)}</text>`
+          `<text x="84" y="${218 + coverTitleLines.length * 40 + si * 24}" font-size="17" fill="${escapeXml(adjustedTokens.textMuted)}">${escapeXml(line)}</text>`
       )
       .join('')}</svg>`
   ]
@@ -300,8 +308,12 @@ export async function renderPptxAndPdf(opts: {
   const slideImages: Array<string | null> = shouldFetchRemoteImages
     ? await Promise.all(
         slidesInput.map(async (s: any, idx: number) => {
-          if (typeof s?.imageDataUrl === 'string' && /^data:image\/(?:png|jpe?g);base64,/i.test(s.imageDataUrl)) {
-            return s.imageDataUrl
+          const safeImageDataUrl = sanitizeImageDataUrl(s?.imageDataUrl, {
+            maxChars: MAX_IMAGE_DATA_URL_CHARS,
+            allowedMimes: ['png', 'jpg', 'jpeg']
+          })
+          if (safeImageDataUrl) {
+            return safeImageDataUrl
           }
           const bulletsLen = Array.isArray(s?.bullets) ? s.bullets.length : 0
           const hasMetrics = Array.isArray(s?.metrics) && s.metrics.length > 0
@@ -450,7 +462,7 @@ export async function renderPptxAndPdf(opts: {
     const titleXSvg = preset === 'modern' ? 74 : 52
     titleLines.forEach((line, li) => {
       svgParts.push(
-        `<text x="${titleXSvg}" y="${titleY + li * 22}" font-size="${titleSize}" font-weight="700" fill="${adjustedTokens.primary}">${escapeXml(line)}</text>`
+        `<text x="${titleXSvg}" y="${titleY + li * 22}" font-size="${titleSize}" font-weight="700" fill="${escapeXml(adjustedTokens.primary)}">${escapeXml(line)}</text>`
       )
       pdfPage.drawText(toWinAnsiSafe(line), {
         x: titleXSvg,
@@ -489,7 +501,7 @@ export async function renderPptxAndPdf(opts: {
           svgParts.push(`<rect x="52" y="${sy}" width="5" height="62" rx="2.5" fill="#${cardColor}"/>`)
           wrapSlideLines(b, 38, 3).forEach((l, li) => {
             svgParts.push(
-              `<text x="70" y="${sy + 20 + li * 18}" font-size="13.5" fill="${adjustedTokens.textPrimary}">${escapeXml(l)}</text>`
+              `<text x="70" y="${sy + 20 + li * 18}" font-size="13.5" fill="${escapeXml(adjustedTokens.textPrimary)}">${escapeXml(l)}</text>`
             )
           })
           pdfPage.drawRectangle({ x: 52, y: 460 - sy - 58, width: 5, height: 58, color: rgb(accC.r, accC.g, accC.b) })
@@ -501,7 +513,7 @@ export async function renderPptxAndPdf(opts: {
       const cxSvg = hasSideBullets ? 420 : 60
       const cwSvg = hasSideBullets ? 488 : 840
       const maxVal = Math.max(1, ...rawValues.slice(0, chartLen))
-      svgParts.push(`<rect x="${cxSvg}" y="118" width="${cwSvg}" height="346" rx="12" fill="${adjustedTokens.surfaceAlt}"/>`)
+      svgParts.push(`<rect x="${cxSvg}" y="118" width="${cwSvg}" height="346" rx="12" fill="${escapeXml(adjustedTokens.surfaceAlt)}"/>`)
       pdfPage.drawRectangle({ x: cxSvg, y: 76, width: cwSvg, height: 346, color: rgb(altC.r, altC.g, altC.b) })
       const barStep = (cwSvg - 64) / Math.max(1, chartLen)
       const barW = Math.min(54, barStep * 0.56)
@@ -512,8 +524,8 @@ export async function renderPptxAndPdf(opts: {
         const by = 408 - barH
         const bColor = `#${paletteCycle[ci % paletteCycle.length]}`
         svgParts.push(`<rect x="${bx}" y="${by}" width="${barW}" height="${barH}" rx="6" fill="${bColor}"/>`)
-        svgParts.push(`<text x="${bx + barW / 2}" y="${by - 8}" text-anchor="middle" font-size="11" font-weight="700" fill="${adjustedTokens.textPrimary}">${escapeXml(String(val))}</text>`)
-        svgParts.push(`<text x="${bx + barW / 2}" y="432" text-anchor="middle" font-size="11" fill="${adjustedTokens.textMuted}">${escapeXml(rawLabels[ci].slice(0, 10))}</text>`)
+        svgParts.push(`<text x="${bx + barW / 2}" y="${by - 8}" text-anchor="middle" font-size="11" font-weight="700" fill="${escapeXml(adjustedTokens.textPrimary)}">${escapeXml(String(val))}</text>`)
+        svgParts.push(`<text x="${bx + barW / 2}" y="432" text-anchor="middle" font-size="11" fill="${escapeXml(adjustedTokens.textMuted)}">${escapeXml(rawLabels[ci].slice(0, 10))}</text>`)
         pdfPage.drawRectangle({ x: bx, y: 122, width: barW, height: barH, color: rgb(accC.r, accC.g, accC.b) })
         pdfPage.drawText(toWinAnsiSafe(rawLabels[ci].slice(0, 10)), { x: bx, y: 102, size: 10, font: fontReg, color: rgb(mutedC.r, mutedC.g, mutedC.b) })
       }
@@ -548,7 +560,7 @@ export async function renderPptxAndPdf(opts: {
         const lblLines = wrapSlideLines(lblStr, lblMaxChars, 3)
 
         svgParts.push(
-          `<rect x="${sx}" y="${svgTop}" width="${svgW}" height="${svgH}" rx="12" fill="${adjustedTokens.surfaceAlt}"/>` +
+          `<rect x="${sx}" y="${svgTop}" width="${svgW}" height="${svgH}" rx="12" fill="${escapeXml(adjustedTokens.surfaceAlt)}"/>` +
             `<rect x="${sx}" y="${svgTop}" width="${svgW}" height="6" rx="3" fill="#${cHex}"/>`
         )
         valLines.forEach((l, li) => {
@@ -556,7 +568,7 @@ export async function renderPptxAndPdf(opts: {
         })
         const lblStartSvg = svgTop + 56 + valLines.length * 22
         lblLines.forEach((l, li) => {
-          svgParts.push(`<text x="${sx + 18}" y="${lblStartSvg + li * 17}" font-size="12.5" fill="${adjustedTokens.textMuted}">${escapeXml(l)}</text>`)
+          svgParts.push(`<text x="${sx + 18}" y="${lblStartSvg + li * 17}" font-size="12.5" fill="${escapeXml(adjustedTokens.textMuted)}">${escapeXml(l)}</text>`)
         })
 
         pdfPage.drawRectangle({ x: sx, y: pdfBottom, width: svgW, height: svgH, color: rgb(altC.r, altC.g, altC.b) })
@@ -582,7 +594,7 @@ export async function renderPptxAndPdf(opts: {
           const bsx = 52 + bi * (bSvgW + 20)
           svgParts.push(`<rect x="${bsx}" y="280" width="5" height="145" rx="2.5" fill="#${paletteCycle[bi % paletteCycle.length]}"/>`)
           wrapSlideLines(b, 26, 4).forEach((l, li) => {
-            svgParts.push(`<text x="${bsx + 18}" y="${304 + li * 22}" font-size="13.5" fill="${adjustedTokens.textPrimary}">${escapeXml(l)}</text>`)
+            svgParts.push(`<text x="${bsx + 18}" y="${304 + li * 22}" font-size="13.5" fill="${escapeXml(adjustedTokens.textPrimary)}">${escapeXml(l)}</text>`)
           })
           drawPdfBulletLines(pdfPage, fontReg, b, bsx + 8, 242, 26, rgb(accC.r, accC.g, accC.b), rgb(txtC.r, txtC.g, txtC.b))
         })
@@ -613,19 +625,19 @@ export async function renderPptxAndPdf(opts: {
 
         const sx = 52 + ci * (svgCardW + svgGap)
         svgParts.push(
-          `<rect x="${sx}" y="${cardTopSvg}" width="${svgCardW}" height="${cardH}" rx="14" fill="${adjustedTokens.surfaceAlt}"/>` +
+          `<rect x="${sx}" y="${cardTopSvg}" width="${svgCardW}" height="${cardH}" rx="14" fill="${escapeXml(adjustedTokens.surfaceAlt)}"/>` +
             `<rect x="${sx}" y="${cardTopSvg}" width="${svgCardW}" height="7" rx="3.5" fill="#${cHex}"/>` +
             `<circle cx="${sx + 36}" cy="${cardTopSvg + 40}" r="16" fill="#${cHex}"/>` +
-            `<text x="${sx + 36}" y="${cardTopSvg + 45}" text-anchor="middle" font-size="12" font-weight="700" fill="${adjustedTokens.surface}">${String(ci + 1).padStart(2, '0')}</text>`
+            `<text x="${sx + 36}" y="${cardTopSvg + 45}" text-anchor="middle" font-size="12" font-weight="700" fill="${escapeXml(adjustedTokens.surface)}">${String(ci + 1).padStart(2, '0')}</text>`
         )
         const hLines = wrapSlideLines(heading, maxHeadingChars, 2)
         hLines.forEach((l, li) => {
-          svgParts.push(`<text x="${sx + 20}" y="${cardTopSvg + 86 + li * 20}" font-size="15" font-weight="700" fill="${adjustedTokens.primary}">${escapeXml(l)}</text>`)
+          svgParts.push(`<text x="${sx + 20}" y="${cardTopSvg + 86 + li * 20}" font-size="15" font-weight="700" fill="${escapeXml(adjustedTokens.primary)}">${escapeXml(l)}</text>`)
         })
         const bodyStartSvg = cardTopSvg + 92 + hLines.length * 20
         const bLines = wrapSlideLines(body, maxBodyChars, 5)
         bLines.forEach((l, li) => {
-          svgParts.push(`<text x="${sx + 20}" y="${bodyStartSvg + li * 19}" font-size="13" fill="${adjustedTokens.textPrimary}">${escapeXml(l)}</text>`)
+          svgParts.push(`<text x="${sx + 20}" y="${bodyStartSvg + li * 19}" font-size="13" fill="${escapeXml(adjustedTokens.textPrimary)}">${escapeXml(l)}</text>`)
         })
 
         const pdfCardBottom = 540 - cardTopSvg - cardH
@@ -646,7 +658,7 @@ export async function renderPptxAndPdf(opts: {
       const count = Math.max(1, steps.length)
       const stepWIn = 8.8 / count
       slide.addShape('rect', { x: 0.9, y: 1.95, w: 8.2, h: 0.05, fill: { color: accHex } })
-      svgParts.push(`<line x1="90" y1="184" x2="870" y2="184" stroke="${adjustedTokens.accent}" stroke-width="4"/>`)
+      svgParts.push(`<line x1="90" y1="184" x2="870" y2="184" stroke="${escapeXml(adjustedTokens.accent)}" stroke-width="4"/>`)
       pdfPage.drawLine({ start: { x: 90, y: 356 }, end: { x: 870, y: 356 }, thickness: 3, color: rgb(accC.r, accC.g, accC.b) })
 
       steps.forEach((st, si) => {
@@ -666,15 +678,15 @@ export async function renderPptxAndPdf(opts: {
         const maxHChars = Math.max(12, Math.floor((scardW - 32) / 10))
         const maxBChars = Math.max(14, Math.floor((scardW - 32) / 8.5))
         svgParts.push(`<circle cx="${scx}" cy="184" r="19" fill="#${cHex}"/>`)
-        svgParts.push(`<text x="${scx}" y="190" text-anchor="middle" font-size="14" font-weight="700" fill="${adjustedTokens.surface}">${si + 1}</text>`)
-        svgParts.push(`<rect x="${scardX}" y="226" width="${scardW}" height="214" rx="12" fill="${adjustedTokens.surfaceAlt}"/>`)
+        svgParts.push(`<text x="${scx}" y="190" text-anchor="middle" font-size="14" font-weight="700" fill="${escapeXml(adjustedTokens.surface)}">${si + 1}</text>`)
+        svgParts.push(`<rect x="${scardX}" y="226" width="${scardW}" height="214" rx="12" fill="${escapeXml(adjustedTokens.surfaceAlt)}"/>`)
         const hLines = wrapSlideLines(heading, maxHChars, 2)
         hLines.forEach((l, li) => {
-          svgParts.push(`<text x="${scardX + 16}" y="${260 + li * 18}" font-size="14" font-weight="700" fill="${adjustedTokens.primary}">${escapeXml(l)}</text>`)
+          svgParts.push(`<text x="${scardX + 16}" y="${260 + li * 18}" font-size="14" font-weight="700" fill="${escapeXml(adjustedTokens.primary)}">${escapeXml(l)}</text>`)
         })
         const bLines = wrapSlideLines(body, maxBChars, 5)
         bLines.forEach((l, li) => {
-          svgParts.push(`<text x="${scardX + 16}" y="${272 + hLines.length * 18 + li * 18}" font-size="12.5" fill="${adjustedTokens.textPrimary}">${escapeXml(l)}</text>`)
+          svgParts.push(`<text x="${scardX + 16}" y="${272 + hLines.length * 18 + li * 18}" font-size="12.5" fill="${escapeXml(adjustedTokens.textPrimary)}">${escapeXml(l)}</text>`)
         })
         pdfPage.drawCircle({ x: scx, y: 356, size: 17, color: rgb(accC.r, accC.g, accC.b) })
         pdfPage.drawText(String(si + 1), { x: scx - 4, y: 351, size: 13, font: fontBold, color: rgb(bgC.r, bgC.g, bgC.b) })
@@ -708,9 +720,9 @@ export async function renderPptxAndPdf(opts: {
           const { heading, body } = splitCardTitleBody(item, `${tr('Ponto')} ${ii + 1}`)
           const iy = 176 + ii * 102
           svgParts.push(`<circle cx="${sx + 10}" cy="${iy - 4}" r="5.5" fill="#${cHex}"/>`)
-          svgParts.push(`<text x="${sx + 28}" y="${iy}" font-size="14.5" font-weight="700" fill="${adjustedTokens.primary}">${escapeXml(heading.slice(0, 34))}</text>`)
+          svgParts.push(`<text x="${sx + 28}" y="${iy}" font-size="14.5" font-weight="700" fill="${escapeXml(adjustedTokens.primary)}">${escapeXml(heading.slice(0, 34))}</text>`)
           wrapSlideLines(body, 42, 2).forEach((l, li) => {
-            svgParts.push(`<text x="${sx + 28}" y="${iy + 22 + li * 19}" font-size="13.5" fill="${adjustedTokens.textPrimary}">${escapeXml(l)}</text>`)
+            svgParts.push(`<text x="${sx + 28}" y="${iy + 22 + li * 19}" font-size="13.5" fill="${escapeXml(adjustedTokens.textPrimary)}">${escapeXml(l)}</text>`)
           })
           pdfPage.drawCircle({ x: sx + 10, y: 540 - iy + 4, size: 4.5, color: rgb(accC.r, accC.g, accC.b) })
           pdfPage.drawText(toWinAnsiSafe(heading.slice(0, 34)), { x: sx + 28, y: 540 - iy, size: 13.5, font: fontBold, color: rgb(primC.r, primC.g, primC.b) })
@@ -729,14 +741,14 @@ export async function renderPptxAndPdf(opts: {
         slide.addText(noteText, { x: 1.25, y: 3.65, w: 7.7, h: 0.55, fontSize: 13.5, color: mutedHex })
       }
       svgParts.push(
-        `<rect x="82" y="162" width="10" height="220" rx="5" fill="${adjustedTokens.accent}"/>` +
-          `<text x="114" y="210" font-size="60" font-weight="800" fill="${adjustedTokens.accent}" opacity="0.45">“</text>`
+        `<rect x="82" y="162" width="10" height="220" rx="5" fill="${escapeXml(adjustedTokens.accent)}"/>` +
+          `<text x="114" y="210" font-size="60" font-weight="800" fill="${escapeXml(adjustedTokens.accent)}" opacity="0.45">“</text>`
       )
       wrapSlideLines(mainQuote, 50, 4).forEach((l, li) => {
-        svgParts.push(`<text x="120" y="${240 + li * 32}" font-size="23" font-weight="700" fill="${adjustedTokens.primary}">${escapeXml(l)}</text>`)
+        svgParts.push(`<text x="120" y="${240 + li * 32}" font-size="23" font-weight="700" fill="${escapeXml(adjustedTokens.primary)}">${escapeXml(l)}</text>`)
       })
       if (noteText) {
-        svgParts.push(`<text x="120" y="388" font-size="14" fill="${adjustedTokens.textMuted}">${escapeXml(noteText.slice(0, 78))}</text>`)
+        svgParts.push(`<text x="120" y="388" font-size="14" fill="${escapeXml(adjustedTokens.textMuted)}">${escapeXml(noteText.slice(0, 78))}</text>`)
       }
       pdfPage.drawRectangle({ x: 82, y: 158, width: 10, height: 220, color: rgb(accC.r, accC.g, accC.b) })
       wrapSlideLines(mainQuote, 50, 4).forEach((l, li) => {
@@ -747,7 +759,11 @@ export async function renderPptxAndPdf(opts: {
       }
     } else {
       // 'split_visual': borderless structured items + internet image (or transparent diagram fallback)
-      const slideImg = slideImages[idx]
+      const slideImg =
+        sanitizeImageDataUrl(slideImages[idx], {
+          maxChars: MAX_IMAGE_DATA_URL_CHARS,
+          allowedMimes: ['png', 'jpg', 'jpeg']
+        }) || null
       const imgOnLeft = Boolean(slideImg) && idx % 4 === 3
       const textXIn = imgOnLeft ? 4.2 : 0.6
       const textXSvg = imgOnLeft ? 396 : 68
@@ -773,11 +789,11 @@ export async function renderPptxAndPdf(opts: {
         const sy = rowStartSvg + bi * rowStep
         svgParts.push(`<circle cx="${textXSvg}" cy="${sy + 8}" r="7" fill="#${cHex}"/>`)
         if (bi < leftItems.length - 1) {
-          svgParts.push(`<line x1="${textXSvg}" y1="${sy + 20}" x2="${textXSvg}" y2="${sy + rowStep - 4}" stroke="${adjustedTokens.border}" stroke-width="1.5"/>`)
+          svgParts.push(`<line x1="${textXSvg}" y1="${sy + 20}" x2="${textXSvg}" y2="${sy + rowStep - 4}" stroke="${escapeXml(adjustedTokens.border)}" stroke-width="1.5"/>`)
         }
         const fullLine = body ? `${heading}: ${body}` : heading
         wrapSlideLines(fullLine, 52, 2).forEach((l, li) => {
-          svgParts.push(`<text x="${textXSvg + 20}" y="${sy + 12 + li * 20}" font-size="14" font-weight="${li === 0 ? 600 : 400}" fill="${adjustedTokens.textPrimary}">${escapeXml(l)}</text>`)
+          svgParts.push(`<text x="${textXSvg + 20}" y="${sy + 12 + li * 20}" font-size="14" font-weight="${li === 0 ? 600 : 400}" fill="${escapeXml(adjustedTokens.textPrimary)}">${escapeXml(l)}</text>`)
         })
         pdfPage.drawCircle({ x: textXSvg, y: 540 - sy - 4, size: 5.5, color: rgb(accC.r, accC.g, accC.b) })
         wrapSlideLines(fullLine, 52, 2).forEach((l, li) => {
@@ -788,11 +804,13 @@ export async function renderPptxAndPdf(opts: {
       let renderedRemoteImg = false
       if (slideImg) {
         try {
-          const match = /^data:(image\/(?:png|jpe?g));base64,(.+)$/i.exec(slideImg)
-          if (match) {
-            const mime = match[1].toLowerCase()
-            const imgBuf = Buffer.from(match[2], 'base64')
-            const embeddedImg = mime.includes('png') ? await pdfDoc.embedPng(imgBuf) : await pdfDoc.embedJpg(imgBuf)
+          const parsedImg = parseImageDataUrl(slideImg, {
+            maxChars: MAX_IMAGE_DATA_URL_CHARS,
+            allowedMimes: ['png', 'jpg', 'jpeg']
+          })
+          if (parsedImg) {
+            const imgBuf = Buffer.from(parsedImg.base64, 'base64')
+            const embeddedImg = parsedImg.mime === 'png' ? await pdfDoc.embedPng(imgBuf) : await pdfDoc.embedJpg(imgBuf)
             const scaled = embeddedImg.scaleToFit(308, 330)
             const drawX = imgXSvg + (308 - scaled.width) / 2
             const drawY = 82 + (330 - scaled.height) / 2
@@ -805,7 +823,7 @@ export async function renderPptxAndPdf(opts: {
               h: 3.35,
               sizing: { type: 'contain', w: 3.3, h: 3.35 }
             })
-            svgParts.push(`<image href="${slideImg}" x="${imgXSvg}" y="128" width="308" height="330" preserveAspectRatio="xMidYMid meet"/>`)
+            svgParts.push(`<image href="${escapeXml(slideImg)}" x="${imgXSvg}" y="128" width="308" height="330" preserveAspectRatio="xMidYMid meet"/>`)
             renderedRemoteImg = true
           }
         } catch {
@@ -831,7 +849,7 @@ export async function renderPptxAndPdf(opts: {
             const sy = 158 + vi * 92
             const sw = 190 + vi * 52
             svgParts.push(`<rect x="604" y="${sy}" width="${sw}" height="58" rx="14" fill="#${cHex}"/>`)
-            svgParts.push(`<text x="622" y="${sy + 34}" font-size="13.5" font-weight="700" fill="${adjustedTokens.surface}">${escapeXml(lbl)}</text>`)
+            svgParts.push(`<text x="622" y="${sy + 34}" font-size="13.5" font-weight="700" fill="${escapeXml(adjustedTokens.surface)}">${escapeXml(lbl)}</text>`)
             pdfPage.drawRectangle({ x: 604, y: 540 - sy - 58, width: sw, height: 58, color: rgb(accC.r, accC.g, accC.b) })
             pdfPage.drawText(toWinAnsiSafe(lbl), { x: 622, y: 540 - sy - 34, size: 13, font: fontBold, color: rgb(bgC.r, bgC.g, bgC.b) })
           })
@@ -842,9 +860,9 @@ export async function renderPptxAndPdf(opts: {
             { x: 654, y: 342, xIn: 6.3, yIn: 3.15 },
             { x: 850, y: 342, xIn: 8.3, yIn: 3.15 }
           ]
-          svgParts.push(`<line x1="752" y1="186" x2="654" y2="342" stroke="${adjustedTokens.accent}" stroke-width="2.5" opacity="0.5"/>`)
-          svgParts.push(`<line x1="752" y1="186" x2="850" y2="342" stroke="${adjustedTokens.accent}" stroke-width="2.5" opacity="0.5"/>`)
-          svgParts.push(`<line x1="654" y1="342" x2="850" y2="342" stroke="${adjustedTokens.accent}" stroke-width="2.5" opacity="0.5"/>`)
+          svgParts.push(`<line x1="752" y1="186" x2="654" y2="342" stroke="${escapeXml(adjustedTokens.accent)}" stroke-width="2.5" opacity="0.5"/>`)
+          svgParts.push(`<line x1="752" y1="186" x2="850" y2="342" stroke="${escapeXml(adjustedTokens.accent)}" stroke-width="2.5" opacity="0.5"/>`)
+          svgParts.push(`<line x1="654" y1="342" x2="850" y2="342" stroke="${escapeXml(adjustedTokens.accent)}" stroke-width="2.5" opacity="0.5"/>`)
           pdfPage.drawLine({ start: { x: 752, y: 354 }, end: { x: 654, y: 198 }, thickness: 2, color: rgb(accC.r, accC.g, accC.b) })
           pdfPage.drawLine({ start: { x: 752, y: 354 }, end: { x: 850, y: 198 }, thickness: 2, color: rgb(accC.r, accC.g, accC.b) })
           pdfPage.drawLine({ start: { x: 654, y: 198 }, end: { x: 850, y: 198 }, thickness: 2, color: rgb(accC.r, accC.g, accC.b) })
@@ -853,8 +871,8 @@ export async function renderPptxAndPdf(opts: {
             slide.addShape('ellipse', { x: pt.xIn, y: pt.yIn, w: 0.9, h: 0.9, fill: { color: cHex } })
             slide.addText(String(vi + 1), { x: pt.xIn, y: pt.yIn + 0.05, w: 0.9, h: 0.8, fontSize: 18, bold: true, color: bgHex, align: 'center' })
             svgParts.push(`<circle cx="${pt.x}" cy="${pt.y}" r="38" fill="#${cHex}"/>`)
-            svgParts.push(`<text x="${pt.x}" y="${pt.y + 6}" text-anchor="middle" font-size="18" font-weight="800" fill="${adjustedTokens.surface}">${vi + 1}</text>`)
-            svgParts.push(`<text x="${pt.x}" y="${pt.y + 56}" text-anchor="middle" font-size="11.5" font-weight="600" fill="${adjustedTokens.textPrimary}">${escapeXml(visualLabels[vi].slice(0, 16))}</text>`)
+            svgParts.push(`<text x="${pt.x}" y="${pt.y + 6}" text-anchor="middle" font-size="18" font-weight="800" fill="${escapeXml(adjustedTokens.surface)}">${vi + 1}</text>`)
+            svgParts.push(`<text x="${pt.x}" y="${pt.y + 56}" text-anchor="middle" font-size="11.5" font-weight="600" fill="${escapeXml(adjustedTokens.textPrimary)}">${escapeXml(visualLabels[vi].slice(0, 16))}</text>`)
             pdfPage.drawCircle({ x: pt.x, y: 540 - pt.y, size: 34, color: rgb(accC.r, accC.g, accC.b) })
             pdfPage.drawText(String(vi + 1), { x: pt.x - 4, y: 540 - pt.y - 5, size: 16, font: fontBold, color: rgb(bgC.r, bgC.g, bgC.b) })
           })
@@ -866,8 +884,8 @@ export async function renderPptxAndPdf(opts: {
             const yIn = 1.6 + vi * 0.96
             slide.addShape('roundRect', { x: 6.1, y: yIn, w: 3.1, h: 0.72, fill: { color: altHex }, line: { color: cHex, pt: 1.5 }, rectRadius: 0.14 })
             slide.addText(`${vi + 1}. ${lbl}`, { x: 6.28, y: yIn + 0.08, w: 2.75, h: 0.56, fontSize: 12.5, bold: true, color: primHex, valign: 'middle' })
-            svgParts.push(`<rect x="604" y="${sy}" width="296" height="64" rx="14" fill="${adjustedTokens.surfaceAlt}" stroke="#${cHex}" stroke-width="2"/>`)
-            svgParts.push(`<text x="624" y="${sy + 37}" font-size="13.5" font-weight="700" fill="${adjustedTokens.primary}">${vi + 1}. ${escapeXml(lbl)}</text>`)
+            svgParts.push(`<rect x="604" y="${sy}" width="296" height="64" rx="14" fill="${escapeXml(adjustedTokens.surfaceAlt)}" stroke="#${cHex}" stroke-width="2"/>`)
+            svgParts.push(`<text x="624" y="${sy + 37}" font-size="13.5" font-weight="700" fill="${escapeXml(adjustedTokens.primary)}">${vi + 1}. ${escapeXml(lbl)}</text>`)
             pdfPage.drawRectangle({ x: 604, y: 540 - sy - 64, width: 296, height: 64, color: rgb(altC.r, altC.g, altC.b), borderColor: rgb(accC.r, accC.g, accC.b), borderWidth: 1.5 })
             pdfPage.drawText(toWinAnsiSafe(`${vi + 1}. ${lbl}`), { x: 624, y: 540 - sy - 37, size: 13, font: fontBold, color: rgb(primC.r, primC.g, primC.b) })
           })
@@ -879,15 +897,15 @@ export async function renderPptxAndPdf(opts: {
 
     const svgHeaderDecor =
       preset === 'minimal'
-        ? `<line x1="52" y1="84" x2="908" y2="84" stroke="${adjustedTokens.border}" stroke-width="1.5"/>`
+        ? `<line x1="52" y1="84" x2="908" y2="84" stroke="${escapeXml(adjustedTokens.border)}" stroke-width="1.5"/>`
         : preset === 'editorial' || preset === 'academic'
-          ? `<line x1="52" y1="18" x2="908" y2="18" stroke="${adjustedTokens.primary}" stroke-width="1.5"/><line x1="52" y1="84" x2="908" y2="84" stroke="${adjustedTokens.border}" stroke-width="1.5"/>`
+          ? `<line x1="52" y1="18" x2="908" y2="18" stroke="${escapeXml(adjustedTokens.primary)}" stroke-width="1.5"/><line x1="52" y1="84" x2="908" y2="84" stroke="${escapeXml(adjustedTokens.border)}" stroke-width="1.5"/>`
           : preset === 'modern'
-            ? `<rect x="52" y="24" width="8" height="44" rx="2" fill="${adjustedTokens.primary}"/><line x1="52" y1="84" x2="908" y2="84" stroke="${adjustedTokens.border}" stroke-width="1.5"/>`
-            : `<rect width="960" height="82" fill="${adjustedTokens.surfaceAlt}"/><rect y="82" width="960" height="3" fill="${adjustedTokens.accent}"/>`
+            ? `<rect x="52" y="24" width="8" height="44" rx="2" fill="${escapeXml(adjustedTokens.primary)}"/><line x1="52" y1="84" x2="908" y2="84" stroke="${escapeXml(adjustedTokens.border)}" stroke-width="1.5"/>`
+            : `<rect width="960" height="82" fill="${escapeXml(adjustedTokens.surfaceAlt)}"/><rect y="82" width="960" height="3" fill="${escapeXml(adjustedTokens.accent)}"/>`
 
     previewSvgs.push(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="100%"><rect width="960" height="540" fill="${adjustedTokens.surface}"/>${svgHeaderDecor}${svgParts.join('')}</svg>`
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="100%"><rect width="960" height="540" fill="${escapeXml(adjustedTokens.surface)}"/>${svgHeaderDecor}${svgParts.join('')}</svg>`
     )
   }
 
