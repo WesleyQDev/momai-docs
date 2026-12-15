@@ -41,7 +41,7 @@
       "name": "MomAI Docs",
       "description": "Estúdio de criação de documentos, ABNT, folhas timbradas, apresentações, podcasts e vídeos explicativos fundamentados nas suas fontes.",
       "category": "productivity",
-      "tags": ["documentos", "apresentações", "abnt", "podcast", "vídeo", "folha timbrada"],
+      "tags": ["documentos", "apresentações", "slides", "abnt", "podcast", "vídeo", "folha timbrada", "planilha", "estudo", "pdf", "docx", "pptx"],
       "widgets": {
         "docs-studio": {
           "name": "MomAI Docs",
@@ -51,9 +51,9 @@
     },
     "en-US": {
       "name": "MomAI Docs",
-      "description": "Studio for creating documents, academic papers, letterhead fills, presentations, podcasts, and explainer videos grounded in your sources.",
+      "description": "Studio for creating documents, academic papers (ABNT), letterhead fills, presentations, podcasts, and explainer videos grounded in your sources.",
       "category": "productivity",
-      "tags": ["documents", "presentations", "podcast", "video", "letterhead", "study"],
+      "tags": ["documents", "presentations", "slides", "abnt", "podcast", "video", "letterhead", "workbook", "study", "pdf", "docx", "pptx"],
       "widgets": {
         "docs-studio": {
           "name": "MomAI Docs",
@@ -63,9 +63,9 @@
     },
     "es": {
       "name": "MomAI Docs",
-      "description": "Estudio para crear documentos, presentaciones, podcasts y videos explicativos fundamentados en tus fuentes.",
+      "description": "Estudio para crear documentos, trabajos académicos (ABNT), membretes, presentaciones, pódcast y videos explicativos fundamentados en tus fuentes.",
       "category": "productivity",
-      "tags": ["documentos", "presentaciones", "podcast", "video", "membrete", "estudio"],
+      "tags": ["documentos", "presentaciones", "diapositivas", "abnt", "pódcast", "vídeo", "membrete", "libro de trabajo", "estudio", "pdf", "docx", "pptx"],
       "widgets": {
         "docs-studio": {
           "name": "MomAI Docs",
@@ -75,9 +75,9 @@
     },
     "fr": {
       "name": "MomAI Docs",
-      "description": "Studio de création de documents, présentations, podcasts et vidéos explicatives fondés sur vos sources.",
+      "description": "Studio de création de documents, travaux académiques (ABNT), en-têtes, présentations, podcasts et vidéos explicatives fondés sur vos sources.",
       "category": "productivity",
-      "tags": ["documents", "présentations", "podcast", "vidéo", "en-tête", "étude"],
+      "tags": ["documents", "présentations", "diapositives", "abnt", "podcast", "vidéo", "en-tête", "classeur", "étude", "pdf", "docx", "pptx"],
       "widgets": {
         "docs-studio": {
           "name": "MomAI Docs",
@@ -87,9 +87,9 @@
     },
     "de": {
       "name": "MomAI Docs",
-      "description": "Studio zum Erstellen von Dokumenten, Präsentationen, Podcasts und Erklärvideos auf Basis Ihrer Quellen.",
+      "description": "Studio zum Erstellen von Dokumenten, akademischen Arbeiten (ABNT), Briefköpfen, Präsentationen, Podcasts und Erklärvideos auf Basis Ihrer Quellen.",
       "category": "productivity",
-      "tags": ["dokumente", "präsentationen", "podcast", "video", "briefkopf", "studium"],
+      "tags": ["dokumente", "präsentationen", "folien", "abnt", "podcast", "video", "briefkopf", "arbeitsmappe", "studium", "pdf", "docx", "pptx"],
       "widgets": {
         "docs-studio": {
           "name": "MomAI Docs",
@@ -99,9 +99,9 @@
     },
     "it": {
       "name": "MomAI Docs",
-      "description": "Studio per creare documenti, presentazioni, podcast e video esplicativi basati sulle tue fonti.",
+      "description": "Studio per creare documenti, lavori accademici (ABNT), carte intestate, presentazioni, podcast e video esplicativi basati sulle tue fonti.",
       "category": "productivity",
-      "tags": ["documenti", "presentazioni", "podcast", "video", "carta intestata", "studio"],
+      "tags": ["documenti", "presentazioni", "diapositive", "abnt", "podcast", "video", "carta intestata", "cartella di lavoro", "studio", "pdf", "docx", "pptx"],
       "widgets": {
         "docs-studio": {
           "name": "MomAI Docs",
@@ -122,7 +122,7 @@
     "chat:messages"
   ],
   "storage": {
-    "description": "Local projects, indexed sources, vector chunks, generated artifacts, versions, task queue, and brand kits.",
+    "description": "Local projects, indexed sources, vector chunks, generated artifacts and versions, brand kits, preferences, onboarding state, imported custom template metadata, and TTS audio cache (declared retention: 90 days), plus generated/imported files in session-files.",
     "locations": ["extension.db", "session-files/*"],
     "sessionFiles": true,
     "collections": [
@@ -194,6 +194,7 @@
     { "method": "POST", "path": "/templates/preview", "tool": "docs_templates_list" },
     { "method": "POST", "path": "/generate", "tool": "docs_artifact_generate" },
     { "method": "GET", "path": "/artifacts", "tool": "docs_route_artifacts" },
+    { "method": "POST", "path": "/artifacts", "tool": "docs_route_artifacts" },
     { "method": "POST", "path": "/refine", "tool": "docs_artifact_refine" },
     { "method": "POST", "path": "/export", "tool": "docs_artifact_export" },
     { "method": "POST", "path": "/brand-kits", "tool": "docs_route_brand_kits" },
@@ -209,9 +210,10 @@
         "type": "object",
         "required": ["action"],
         "properties": {
-          "action": { "type": "string", "enum": ["list", "create", "open", "update", "delete", "auto_title", "export_bundle", "import_bundle"] },
+          "action": { "type": "string", "enum": ["list", "create", "open", "update", "delete", "delete_many", "auto_title", "export_bundle", "import_bundle"] },
           "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"], "description": "Output language for the project and automatic title" },
           "projectId": { "type": "string", "description": "Project ID" },
+          "projectIds": { "type": "array", "items": { "type": "string" }, "description": "Project IDs to delete when action is delete_many" },
           "name": { "type": "string", "description": "Project name (for create/update)" },
           "description": { "type": "string", "description": "Brief project description" },
           "pinned": { "type": "boolean", "description": "Pin project to the top" },
@@ -232,7 +234,8 @@
         "properties": {
           "projectId": { "type": "string" },
           "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"], "description": "Output language for generated titles and summaries" },
-          "kind": { "type": "string", "enum": ["file", "url", "youtube", "text", "remove", "toggle_pin", "toggle_active", "sync"] },
+          "kind": { "type": "string", "enum": ["file", "url", "youtube", "text", "remove", "toggle_pin", "toggle_active"] },
+          "action": { "type": "string", "enum": ["delete"], "description": "Compatibility alias for removing a source (same as kind=remove)" },
           "sourceId": { "type": "string" },
           "title": { "type": "string" },
           "url": { "type": "string" },
@@ -252,8 +255,9 @@
       "description": "Searches the web and YouTube for sources on a topic, classifies reliability, removes duplicates, and returns summarized suggestions for user approval.",
       "parameters": {
         "type": "object",
-        "required": ["projectId", "query"],
+        "required": ["query"],
         "properties": {
+          "action": { "type": "string", "enum": ["search", "search_media"], "description": "search (default) discovers sources; search_media searches Wikimedia images" },
           "projectId": { "type": "string" },
           "query": { "type": "string" },
           "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"], "description": "Language of source suggestions" },
@@ -291,7 +295,7 @@
     {
       "name": "docs_templates_list",
       "permission": "allow",
-      "description": "Lists available tools and templates (including categories, languages, slot schemas, and license information).",
+      "description": "Lists available tools and templates (including categories, languages, slot schemas, and license information), renders template previews, or analyzes/saves custom user templates. An explicit action=list takes precedence over templateId.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -348,7 +352,11 @@
           "letterheadFileBase64": { "type": "string" },
           "letterheadFileName": { "type": "string" },
           "options": { "type": "object" },
-          "asyncJob": { "type": "boolean" }
+          "asyncJob": { "type": "boolean", "description": "Queue the generation and return immediately (canonical)" },
+          "async": { "type": "boolean", "description": "Compatibility alias for asyncJob" },
+          "requestId": { "type": "string", "description": "Caller-supplied job id used for progress polling and cancellation" },
+          "cancelRequestId": { "type": "string", "description": "Cancels a queued or running generation with this requestId" },
+          "__jobId": { "type": "string", "description": "Internal host job id used for progress reporting" }
         }
       }
     },
@@ -364,7 +372,8 @@
           "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"], "description": "Language of the refined content" },
           "instruction": { "type": "string" },
           "targetSectionOrSlide": { "type": "string" },
-          "revertToVersion": { "type": "number" }
+          "revertToVersion": { "type": "number" },
+          "targetSizeHint": { "type": "string", "description": "Optional requested length or quantity hint for the revision" }
         }
       }
     },
@@ -377,56 +386,89 @@
         "required": ["artifactId", "format"],
         "properties": {
           "artifactId": { "type": "string" },
-          "format": { "type": "string", "enum": ["docx", "pdf", "pptx", "xlsx", "mp3", "wav", "mp4", "srt", "csv", "anki", "svg", "png", "jpg", "md", "html"] }
+          "format": { "type": "string", "enum": ["docx", "pdf", "pptx", "xlsx", "mp3", "wav", "mp4", "srt", "csv", "anki", "svg", "png", "jpg", "md", "html"] },
+          "open": { "type": "boolean", "description": "Write the export to a temporary folder and open it with the OS default application" },
+          "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
         }
       }
     },
     {
       "name": "docs_route_projects",
-      "description": "Internal UI command (docs_route_projects).",
+      "description": "Internal UI command to list, open, create, update, delete, or bundle isolated projects.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "action": { "type": "string", "enum": ["list", "create", "open", "update", "delete", "delete_many", "auto_title", "export_bundle", "import_bundle"] },
+          "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] },
+          "projectId": { "type": "string" },
+          "projectIds": { "type": "array", "items": { "type": "string" } },
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "pinned": { "type": "boolean" },
+          "titleLocked": { "type": "boolean" },
+          "profile": { "type": "string", "enum": ["general", "student", "teacher", "lawyer", "public_servant", "executive"] },
+          "groundingMode": { "type": "string", "enum": ["sources_only", "sources_plus_general"] },
+          "bundleBase64": { "type": "string" }
+        }
       },
       "permission": "allow",
       "uiOnly": true
     },
     {
       "name": "docs_route_sources",
-      "description": "Internal UI command (docs_route_sources).",
+      "description": "Internal UI command to list project sources.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "projectId": { "type": "string" },
+          "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+        }
       },
       "permission": "allow",
       "uiOnly": true
     },
     {
       "name": "docs_route_artifacts",
-      "description": "Internal UI command (docs_route_artifacts).",
+      "description": "Internal UI command to list, rename, or delete artifacts (POST /artifacts for mutations; GET kept for read compatibility).",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "action": { "type": "string", "enum": ["list", "rename", "delete"] },
+          "projectId": { "type": "string" },
+          "artifactId": { "type": "string" },
+          "title": { "type": "string", "description": "New artifact title for action=rename" },
+          "requestId": { "type": "string", "description": "Generation request id to poll status for" },
+          "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+        }
       },
       "permission": "allow",
       "uiOnly": true
     },
     {
       "name": "docs_route_brand_kits",
-      "description": "Internal UI command (docs_route_brand_kits).",
+      "description": "Internal UI command to read, save, or extract a project brand kit.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "action": { "type": "string", "enum": ["get", "save", "extract"] },
+          "projectId": { "type": "string" },
+          "brandKit": { "type": "object" },
+          "fileBase64": { "type": "string" },
+          "fileName": { "type": "string" },
+          "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+        }
       },
       "permission": "allow",
       "uiOnly": true
     },
     {
       "name": "docs_route_diagnostics",
-      "description": "Internal UI command (docs_route_diagnostics).",
+      "description": "Internal UI command returning runtime diagnostics and counts.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "locale": { "type": "string", "enum": ["pt-BR", "en-US", "es", "fr", "de", "it"] }
+        }
       },
       "permission": "allow",
       "uiOnly": true

@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createIpcDocsStorage } from './storage-ipc.ts'
+import { createWorkerBootstrap, shouldStartWorkerEntry } from './worker-bootstrap.ts'
 import type { HostBridge } from './src/core/types.ts'
 import { StudioOrchestrator } from './src/core/studio-orchestrator.ts'
 import { normalizeLocale, defaultProjectName, onboardingSampleCopy } from './src/core/i18n.ts'
@@ -14,30 +16,33 @@ import { saveBrandKit, getBrandKitForProject, extractBrandKitFromDocument } from
 import { analyzeUserTemplateFile, saveCustomUserTemplate } from './src/core/templates/custom-template-importer.ts'
 import { searchWikimediaImages } from './src/core/media/wikimedia-image.ts'
 
-function safeSend(msg: unknown) {
-  try {
-    if (typeof process.send === 'function') process.send(msg)
-  } catch {}
-}
-
-let storageResponseListener: ((msg: any) => void) | null = null
-const ipcBridge = createIpcDocsStorage({
-  send: (msg) => safeSend(msg),
-  onResponse: (fn) => {
-    storageResponseListener = fn
-  },
-  storageDir: process.env.MOMAI_EXTENSION_STORAGE_DIR || 'momai-docs'
+const worker = createWorkerBootstrap({
+  workerName: 'momai-docs',
+  execute: (toolName, args) => execute(toolName, args || {}),
+  shouldStart: () => shouldStartWorkerEntry()
 })
+
+const ipcBridge = createIpcDocsStorage({
+  send: worker.safeSend,
+  onResponse: worker.onStorageResponse,
+  storageDir: process.env.MOMAI_EXTENSION_STORAGE_DIR
+})
+
+const safeSend = worker.safeSend
 
 const bridge: HostBridge = {
   storage: ipcBridge.storage,
   collections: ipcBridge.collections,
   sessionFiles: ipcBridge.sessionFiles,
-  log: (message: string) => safeSend({ type: 'log', message: String(message) }),
-  sendEvent: (eventType: string, data: Record<string, unknown>) =>
-    safeSend({ type: 'event', eventType, data }),
-  sendStructuredResponse: (data: Record<string, unknown>) =>
+  log: (message: string) => {
+    safeSend({ type: 'log', message: String(message) })
+  },
+  sendEvent: (eventType: string, data: Record<string, unknown>) => {
+    safeSend({ type: 'event', eventType, data })
+  },
+  sendStructuredResponse: (data: Record<string, unknown>) => {
     safeSend({ type: 'event', eventType: 'structured_response', data })
+  }
 }
 
 let orchestrator: StudioOrchestrator | null = null
@@ -56,15 +61,83 @@ const activeGenerations = new Map<
     finishedAt?: number
   }
 >()
+const MAX_GENERATION_QUEUE = 16
 let generationQueue: Promise<void> = Promise.resolve()
+let generationQueueSize = 0
+const cancelledRequestIds = new Set<string>()
+let customTemplatesCache: any[] | null = null
+
+function isGenerationQueueFull(): boolean {
+  return generationQueueSize >= MAX_GENERATION_QUEUE
+}
 
 function enqueueGeneration<T>(fn: () => Promise<T>): Promise<T> {
+  if (isGenerationQueueFull()) {
+    const err = new Error('generation_queue_full') as Error & { code: string }
+    err.code = 'generation_queue_full'
+    return Promise.reject(err)
+  }
+  generationQueueSize += 1
   const run = generationQueue.then(fn, fn)
-  generationQueue = run.then(
+  const tracked = run.finally(() => {
+    generationQueueSize = Math.max(0, generationQueueSize - 1)
+  })
+  generationQueue = tracked.then(
     () => undefined,
     () => undefined
   )
-  return run
+  return tracked
+}
+
+async function ensureCustomTemplatesLoaded(): Promise<any[]> {
+  if (customTemplatesCache === null) {
+    const loaded = await bridge.storage.get<any[]>('custom_templates').catch(() => null)
+    customTemplatesCache = Array.isArray(loaded) ? loaded : []
+  }
+  templateRegistry.setCustomTemplates(customTemplatesCache)
+  return customTemplatesCache
+}
+
+function invalidateCustomTemplatesCache(): void {
+  customTemplatesCache = null
+}
+
+const OPEN_EXPORT_PREFIX = 'momai-docs-open-'
+const OPEN_EXPORT_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const OPEN_EXPORT_MAX_DIRS = 20
+const OPEN_EXPORT_CLEANUP_DELAY_MS = 5 * 60 * 1000
+
+function cleanupStaleOpenExports(now = Date.now()): void {
+  const tmp = os.tmpdir()
+  let entries: fs.Dirent[] = []
+  try {
+    entries = fs.readdirSync(tmp, { withFileTypes: true })
+  } catch {
+    return
+  }
+  const kept: Array<{ full: string; mtimeMs: number }> = []
+  for (const entry of entries) {
+    if (!entry.name.startsWith(OPEN_EXPORT_PREFIX) || !entry.isDirectory()) continue
+    const full = path.join(tmp, entry.name)
+    try {
+      const stat = fs.statSync(full)
+      if (now - stat.mtimeMs > OPEN_EXPORT_MAX_AGE_MS) {
+        fs.rmSync(full, { recursive: true, force: true })
+      } else {
+        kept.push({ full, mtimeMs: stat.mtimeMs })
+      }
+    } catch {
+      // Best-effort cleanup of stale temp dirs.
+    }
+  }
+  kept.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  for (const stale of kept.slice(OPEN_EXPORT_MAX_DIRS)) {
+    try {
+      fs.rmSync(stale.full, { recursive: true, force: true })
+    } catch {
+      // Best-effort cleanup of stale temp dirs.
+    }
+  }
 }
 
 function getOrchestrator(): StudioOrchestrator {
@@ -109,8 +182,7 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
   const studio = getOrchestrator()
   const locale = await resolveRuntimeLocale(args.locale)
   const tr = (text: string, vars?: Record<string, string | number>) => translateCore(locale, text, vars)
-  const custom = await bridge.storage.get<any[]>('custom_templates').catch(() => null)
-  if (Array.isArray(custom)) templateRegistry.setCustomTemplates(custom)
+  await ensureCustomTemplatesLoaded()
 
   switch (toolName) {
     case 'docs_route_projects':
@@ -193,6 +265,9 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
     }
 
     case 'docs_source_add': {
+      if (args.kind === 'sync') {
+        return { ok: false, error: tr('Ação desconhecida: {action}', { action: 'sync' }) }
+      }
       if ((args.kind === 'remove' || args.action === 'delete') && args.sourceId) {
         const rows = (await bridge.collections.list('sources', { where: { id: args.sourceId }, limit: 1 })) as any[]
         await studio.rag.removeSourceChunks(args.sourceId)
@@ -262,7 +337,7 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
       if (args.action && !['list', 'render_preview', 'analyze_user_template', 'save_user_template'].includes(args.action)) {
         return { ok: false, error: tr('Ação desconhecida: {action}', { action: args.action }) }
       }
-      if (args.action === 'render_preview' || args.templateId) {
+      if (args.action === 'render_preview' || (!args.action && args.templateId)) {
         const preview = await renderRealTemplatePreviewPages({
           templateId: String(args.templateId || ''),
           toolId: args.toolId,
@@ -287,6 +362,7 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
           slots: args.slots || [],
           locale
         })
+        invalidateCustomTemplatesCache()
         return { ok: true, template: localizeTemplate(manifest, locale) }
       }
       const templates = templateRegistry.search({
@@ -351,23 +427,54 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
     }
 
     case 'docs_artifact_generate': {
+      const isAsync = Boolean(args.async || args.asyncJob)
       if (typeof args.cancelRequestId === 'string' && args.cancelRequestId) {
-        const completed = studio.cancelGeneration(args.cancelRequestId)
-        const existing = activeGenerations.get(args.cancelRequestId)
-        if (existing) {
-          activeGenerations.set(args.cancelRequestId, {
+        const cancelId = args.cancelRequestId
+        const existing = activeGenerations.get(cancelId)
+        let completed: any = existing?.artifact || null
+        if (existing?.status === 'queued') {
+          cancelledRequestIds.add(cancelId)
+          activeGenerations.set(cancelId, {
             ...existing,
             status: 'cancelled',
             stage: 'cancelled',
+            percent: 0,
             finishedAt: Date.now()
           })
+        } else {
+          if (existing?.status === 'running') {
+            completed = studio.cancelGeneration(cancelId) || completed
+          }
+          if (existing) {
+            activeGenerations.set(cancelId, {
+              ...existing,
+              status: 'cancelled',
+              stage: 'cancelled',
+              finishedAt: Date.now()
+            })
+          }
         }
         return { ok: true, cancelled: true, artifact: completed || undefined }
       }
       const jobId = typeof args.__jobId === 'string' ? args.__jobId : undefined
-      const requestId = typeof args.requestId === 'string' ? args.requestId : undefined
+      const requestId = typeof args.requestId === 'string' && args.requestId ? args.requestId : undefined
       const projId = String(args.projectId || '__global__')
-      const genKey = requestId || projId
+      if (requestId) {
+        const existingActive = activeGenerations.get(requestId)
+        if (existingActive && (existingActive.status === 'queued' || existingActive.status === 'running')) {
+          return { ok: false, error: tr('Já existe uma geração ativa para este requestId.') }
+        }
+        cancelledRequestIds.delete(requestId)
+      }
+      const genKey = requestId || `${projId}:${randomUUID()}`
+
+      if (isGenerationQueueFull()) {
+        return {
+          ok: false,
+          error: tr('Fila de geração cheia. Tente novamente em instantes.'),
+          errorCode: 'generation_queue_full'
+        }
+      }
 
       // Prune finished entries older than 5 minutes
       const cutoff = Date.now() - 5 * 60_000
@@ -386,92 +493,96 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
       })
 
       const jobPromise = enqueueGeneration(async () => {
-        if (studio.isGenerationCancelled(requestId)) {
-          activeGenerations.set(genKey, {
-            projectId: projId,
-            toolId: String(args.toolId || 'report'),
-            stage: 'cancelled',
-            percent: 0,
-            status: 'cancelled',
-            startedAt: Date.now(),
-            finishedAt: Date.now()
-          })
-          return { ok: false, cancelled: true }
-        }
-        const curStart = activeGenerations.get(genKey)
-        if (curStart) {
-          activeGenerations.set(genKey, { ...curStart, status: 'running', stage: 'preparing', percent: 10 })
-        }
         try {
-          const artifact = await studio.generateArtifact({
-            projectId: args.projectId,
-            toolId: args.toolId,
-            templateId: args.templateId,
-            instructions: args.instructions,
-            groundingMode: args.groundingMode,
-            letterheadFileBase64: args.letterheadFileBase64,
-            letterheadFileName: args.letterheadFileName,
-            options: args.options,
-            requestId,
-            locale,
-            onProgress: (stage, percent, detail) => {
-              const cur = activeGenerations.get(genKey)
-              if (cur) {
-                activeGenerations.set(genKey, { ...cur, status: 'running', stage, percent, detail })
-              }
-              void reportHostJobProgress(jobId, stage, percent, detail)
-            }
-          })
-          bridge.sendEvent('docs_artifact_ready', {
-            artifactId: artifact.id,
-            projectId: artifact.projectId,
-            title: artifact.title,
-            toolId: artifact.toolId
-          })
-          const curDone = activeGenerations.get(genKey)
-          activeGenerations.set(genKey, {
-            projectId: projId,
-            toolId: String(args.toolId || 'report'),
-            stage: 'done',
-            percent: 100,
-            status: 'done',
-            artifact,
-            startedAt: curDone?.startedAt || Date.now(),
-            finishedAt: Date.now()
-          })
-          return { ok: true, artifact }
-        } catch (err: any) {
-          if (err?.message === '__CANCELLED__') {
-            const curCancel = activeGenerations.get(genKey)
+          if ((requestId && cancelledRequestIds.has(requestId)) || studio.isGenerationCancelled(requestId)) {
             activeGenerations.set(genKey, {
               projectId: projId,
               toolId: String(args.toolId || 'report'),
               stage: 'cancelled',
               percent: 0,
               status: 'cancelled',
-              startedAt: curCancel?.startedAt || Date.now(),
+              startedAt: Date.now(),
               finishedAt: Date.now()
             })
             return { ok: false, cancelled: true }
           }
-          const curErr = activeGenerations.get(genKey)
-          const errMsg = err?.message || String(err)
-          activeGenerations.set(genKey, {
-            projectId: projId,
-            toolId: String(args.toolId || 'report'),
-            stage: 'error',
-            percent: 0,
-            status: 'error',
-            error: errMsg,
-            startedAt: curErr?.startedAt || Date.now(),
-            finishedAt: Date.now()
-          })
-          if (args.async) return { ok: false, error: errMsg }
-          throw err
+          const curStart = activeGenerations.get(genKey)
+          if (curStart) {
+            activeGenerations.set(genKey, { ...curStart, status: 'running', stage: 'preparing', percent: 10 })
+          }
+          try {
+            const artifact = await studio.generateArtifact({
+              projectId: args.projectId,
+              toolId: args.toolId,
+              templateId: args.templateId,
+              instructions: args.instructions,
+              groundingMode: args.groundingMode,
+              letterheadFileBase64: args.letterheadFileBase64,
+              letterheadFileName: args.letterheadFileName,
+              options: args.options,
+              requestId,
+              locale,
+              onProgress: (stage, percent, detail) => {
+                const cur = activeGenerations.get(genKey)
+                if (cur) {
+                  activeGenerations.set(genKey, { ...cur, status: 'running', stage, percent, detail })
+                }
+                void reportHostJobProgress(jobId, stage, percent, detail)
+              }
+            })
+            bridge.sendEvent('docs_artifact_ready', {
+              artifactId: artifact.id,
+              projectId: artifact.projectId,
+              title: artifact.title,
+              toolId: artifact.toolId
+            })
+            const curDone = activeGenerations.get(genKey)
+            activeGenerations.set(genKey, {
+              projectId: projId,
+              toolId: String(args.toolId || 'report'),
+              stage: 'done',
+              percent: 100,
+              status: 'done',
+              artifact,
+              startedAt: curDone?.startedAt || Date.now(),
+              finishedAt: Date.now()
+            })
+            return { ok: true, artifact }
+          } catch (err: any) {
+            if (err?.message === '__CANCELLED__') {
+              const curCancel = activeGenerations.get(genKey)
+              activeGenerations.set(genKey, {
+                projectId: projId,
+                toolId: String(args.toolId || 'report'),
+                stage: 'cancelled',
+                percent: 0,
+                status: 'cancelled',
+                startedAt: curCancel?.startedAt || Date.now(),
+                finishedAt: Date.now()
+              })
+              return { ok: false, cancelled: true }
+            }
+            const curErr = activeGenerations.get(genKey)
+            const errMsg = err?.message || String(err)
+            activeGenerations.set(genKey, {
+              projectId: projId,
+              toolId: String(args.toolId || 'report'),
+              stage: 'error',
+              percent: 0,
+              status: 'error',
+              error: errMsg,
+              startedAt: curErr?.startedAt || Date.now(),
+              finishedAt: Date.now()
+            })
+            if (isAsync) return { ok: false, error: errMsg }
+            throw err
+          }
+        } finally {
+          if (requestId) cancelledRequestIds.delete(requestId)
         }
       })
 
-      if (args.async) {
+      if (isAsync) {
         void jobPromise.catch(() => {})
         return { ok: true, queued: true, requestId: genKey }
       }
@@ -479,15 +590,24 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
     }
 
     case 'docs_artifact_refine': {
-      const artifact = await studio.refineArtifact({
-        artifactId: args.artifactId,
-        instruction: args.instruction,
-        targetSectionOrSlide: args.targetSectionOrSlide,
-        revertToVersion: args.revertToVersion,
-        targetSizeHint: args.targetSizeHint,
-        locale
+      if (isGenerationQueueFull()) {
+        return {
+          ok: false,
+          error: tr('Fila de geração cheia. Tente novamente em instantes.'),
+          errorCode: 'generation_queue_full'
+        }
+      }
+      return enqueueGeneration(async () => {
+        const artifact = await studio.refineArtifact({
+          artifactId: args.artifactId,
+          instruction: args.instruction,
+          targetSectionOrSlide: args.targetSectionOrSlide,
+          revertToVersion: args.revertToVersion,
+          targetSizeHint: args.targetSizeHint,
+          locale
+        })
+        return { ok: true, artifact }
       })
-      return { ok: true, artifact }
     }
 
     case 'docs_artifact_export': {
@@ -507,10 +627,10 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
       const file = await bridge.sessionFiles.read(relPath)
       const fileName = relPath.split('/').pop() || `momai-docs.${args.format}`
       if (args.open === true) {
-        const openDir = path.join(os.tmpdir(), 'momai-docs-open')
-        fs.mkdirSync(openDir, { recursive: true })
+        cleanupStaleOpenExports()
+        const openDir = fs.mkdtempSync(path.join(os.tmpdir(), OPEN_EXPORT_PREFIX))
         const safeName = path.basename(fileName).replace(/[^\w.\-]/g, '_') || `document.${args.format}`
-        const outPath = path.join(openDir, `${Date.now()}-${safeName}`)
+        const outPath = path.join(openDir, safeName)
         fs.writeFileSync(outPath, Buffer.from(file.bytes))
         if (process.platform === 'win32') {
           spawn('cmd', ['/c', 'start', '', outPath], {
@@ -523,6 +643,14 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
         } else {
           spawn('xdg-open', [outPath], { detached: true, stdio: 'ignore' }).unref()
         }
+        const cleanupTimer = setTimeout(() => {
+          try {
+            fs.rmSync(openDir, { recursive: true, force: true })
+          } catch {
+            // Best-effort cleanup after the OS opener has had time to read the file.
+          }
+        }, OPEN_EXPORT_CLEANUP_DELAY_MS)
+        if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref()
         return {
           ok: true,
           opened: true,
@@ -585,36 +713,4 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
   }
 }
 
-const heartbeat = setInterval(() => {
-  safeSend({ type: 'heartbeat', timestamp: Date.now() })
-}, 30000)
-if (typeof heartbeat.unref === 'function') heartbeat.unref()
-
-safeSend({ type: 'ready', worker: 'momai-docs' })
-
-process.on('message', async (msg: any) => {
-  if (!msg || typeof msg !== 'object') return
-  if (msg.type === 'storage-response') {
-    storageResponseListener?.(msg)
-    return
-  }
-  if (msg.type === 'execute') {
-    const { requestId } = msg
-    const source = msg.payload || msg
-    const { toolName, args } = source || {}
-    try {
-      const result = await execute(toolName, args)
-      safeSend({ type: 'response', requestId, result })
-    } catch (err: any) {
-      safeSend({
-        type: 'response',
-        requestId,
-        result: { ok: false, error: err?.message || String(err) }
-      })
-    }
-  } else if (msg.type === 'shutdown') {
-    process.exit(0)
-  }
-})
-
-process.on('disconnect', () => process.exit(0))
+worker.start()

@@ -4,6 +4,12 @@ export interface DemoChatGuardResult {
 }
 
 export const DEMO_CHAT_MAX_CHARS = 400
+export const DEMO_GENERATE_MAX_CHARS = 1200
+
+export interface DemoGenerationGuardResult {
+  allowed: boolean
+  reason: 'ok' | 'empty' | 'too_long' | 'injection'
+}
 
 export const DEMO_OUT_OF_SCOPE_REPLY =
   'Este chat da demonstração responde apenas dúvidas sobre a extensão MomAI Docs (modelos, formatos, recursos e diferenças da versão completa). Para conversar com suas próprias fontes, anexar arquivos e criar materiais sem limite, adquira o pacote completo do MomAI Docs!'
@@ -149,6 +155,10 @@ const EXTENSION_TOPIC_KEYWORDS: string[] = [
   'o que faz'
 ]
 
+/**
+ * Keyword/regex pre-filter for demo chat (defence in depth). The system prompt
+ * and server-side output sentinel remain the policy boundary, not this list.
+ */
 export function evaluateDemoChatMessage(rawMessage: string): DemoChatGuardResult {
   const trimmed = String(rawMessage || '').trim()
   if (!trimmed) return { allowed: false, reason: 'empty' }
@@ -181,6 +191,17 @@ export function evaluateDemoChatMessage(rawMessage: string): DemoChatGuardResult
     return { allowed: false, reason: 'out_of_scope' }
   }
 
+  return { allowed: true, reason: 'ok' }
+}
+
+export function evaluateDemoGenerationInstruction(rawInstructions: string): DemoGenerationGuardResult {
+  const trimmed = String(rawInstructions || '').trim()
+  if (!trimmed) return { allowed: false, reason: 'empty' }
+  if (trimmed.length > DEMO_GENERATE_MAX_CHARS) return { allowed: false, reason: 'too_long' }
+  const norm = normalizeText(trimmed)
+  for (const pattern of INJECTION_PATTERNS) {
+    if (pattern.test(norm)) return { allowed: false, reason: 'injection' }
+  }
   return { allowed: true, reason: 'ok' }
 }
 
