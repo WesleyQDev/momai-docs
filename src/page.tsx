@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import sdk, { ContextMenu } from 'momai:sdk'
+import { isUntitledProject } from './core/i18n'
 import { resolveLocale, translate, type DocsLocale } from './ui/i18n'
 import { DOCS_LAYOUT_CSS } from './ui/shared/docs-layout-css'
 import { ModelCard } from './ui/shared/ModelCard'
@@ -14,11 +14,31 @@ import { buildTemplatePreviewPages } from './ui/shared/template-preview-svg'
 import {
   getToolSizeConfig,
   PROFILE_EMOJIS,
-  PROFILE_LABELS,
   resolveTargetSizeHint,
   TOOL_CATALOG as TOOL_CATALOG_BASE,
+  TOOL_CATEGORIES,
+  type ToolCategoryId,
   type ToolSpec
 } from './ui/shared/tool-catalog'
+import { ModalShell, hasOpenModal } from './ui/shared/ModalShell'
+import { resolveOverlayRoot } from './ui/shared/overlay-root'
+import { sanitizeSvgMarkup } from './ui/shared/safe-svg'
+import { decodeBase64ToBlob } from './ui/shared/base64'
+import { unwrapApiResponse } from './ui/shared/api-response'
+import {
+  FILE_INTAKE_POLICIES,
+  formatFileIntakeError,
+  validateFileForIntake
+} from './ui/shared/file-intake'
+import {
+  ACTIVE_GENERATIONS_STORAGE_KEY,
+  activeGenerationsForProject,
+  latestActiveGenerationForProject,
+  readActiveGenerations,
+  removeActiveGeneration,
+  writeActiveGeneration
+} from './ui/shared/active-generations'
+import { ErrorBoundary } from './ui/shared/ErrorBoundary'
 import { ChatMarkdown } from './ui/ChatMarkdown'
 import { AutocompleteTextarea, useAutocomplete } from './ui/useAutocomplete'
 import {
@@ -28,21 +48,16 @@ import {
   IconClock,
   IconDownload,
   IconFileText,
-  IconFolder,
   IconGlobe,
-  IconLayoutGrid,
   IconMic,
   IconMoreVertical,
   IconPanelLeft,
   IconPaperclip,
   IconPlus,
   IconSend,
-  IconShield,
-  IconSliders,
   IconSparkles,
   IconTrash,
   IconUpload,
-  IconVideo,
   IconX
 } from './ui/icons'
 
@@ -53,7 +68,6 @@ interface BootstrapCache {
   locale?: DocsLocale
   projects?: any[]
   templates?: any[]
-  capabilities?: any
   llmProviders?: Array<{ id: string; name: string; models: Array<{ id: string; label: string }> }>
   voices?: any[]
 }
@@ -103,7 +117,29 @@ function writeProjectCache(projectId: string, data: ProjectDataCacheEntry) {
 }
 
 type StudioView = 'projects' | 'models' | 'template_detail' | 'workspace' | 'generating' | 'export'
-type ModalKind = 'none' | 'queue' | 'brand' | 'credits' | 'diagnostics' | 'new_project' | 'rename_project' | 'discover' | 'add_link' | 'generate_config'
+type ModalKind = 'none' | 'queue' | 'new_project' | 'rename_project' | 'discover' | 'add_link' | 'generate_config'
+
+interface ConfirmActionState {
+  kind: 'project' | 'bulk_projects' | 'artifact' | 'source'
+  projectId?: string
+  projectName?: string
+  projectIds?: string[]
+  artifact?: { id: string; title?: string }
+  sourceId?: string
+  sourceTitle?: string
+}
+
+interface ChatMessage {
+  id?: string
+  role: 'user' | 'assistant'
+  text: string
+  citations?: any[]
+  streaming?: boolean
+  stopped?: boolean
+  query?: string
+  attachments?: Array<{ name: string; isImage: boolean; base64?: string }>
+  generation?: { requestId: string; toolId: string; label: string; emoji: string; artifactId?: string }
+}
 
 function generatingSteps(t: (text: string) => string): string[] {
   return [
@@ -169,13 +205,10 @@ export default function MomaiDocsPage() {
   const [templates, setTemplates] = useState<any[]>(() => initialCache?.templates || [])
 
   // Filters & workspace UI
-  const [projectFilter, setProjectFilter] = useState<string>('all')
-  const [projectSort, setProjectSort] = useState<'recent' | 'name'>('recent')
-  const [modelCategory, setModelCategory] = useState<string>('Todos')
+  const [modelCategory, setModelCategory] = useState<ToolCategoryId | 'all'>('all')
   const [modelSearch, setModelSearch] = useState<string>('')
   const [selectedTool, setSelectedTool] = useState<string>('report')
   const [selectedTemplate, setSelectedTemplate] = useState<string>('')
-  const [studioTab, setStudioTab] = useState<'generate' | 'docs'>('generate')
   const [showAllStudioTools, setShowAllStudioTools] = useState(true)
   const [sourcesPopoverOpen, setSourcesPopoverOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
@@ -212,19 +245,24 @@ export default function MomaiDocsPage() {
   const [chatAttachments, setChatAttachments] = useState<
     Array<{ id: string; name: string; mimeType: string; base64: string; isImage: boolean }>
   >([])
-  const [chatMessages, setChatMessages] = useState<
-    Array<{
-      id?: string
-      role: 'user' | 'assistant'
-      text: string
-      citations?: any[]
-      streaming?: boolean
-      stopped?: boolean
-      query?: string
-      attachments?: Array<{ name: string; isImage: boolean; base64?: string }>
-      generation?: { requestId: string; toolId: string; label: string; emoji: string; artifactId?: string }
-    }>
-  >([])
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
+  const chatMessagesRef = useRef<ChatMessage[]>([])
+  const activeChatIdsRef = useRef<Set<string>>(new Set())
+  const [chatBusy, setChatBusy] = useState(false)
+
+  function applyChatMessages(
+    updater: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])
+  ) {
+    const prev = chatMessagesRef.current
+    const next = typeof updater === 'function' ? (updater as (p: ChatMessage[]) => ChatMessage[])(prev) : updater
+    chatMessagesRef.current = next
+    setChatMessages(next)
+  }
+
+  function syncChatBusy() {
+    setChatBusy(activeChatIdsRef.current.size > 0)
+  }
+
   useEffect(() => {
     syncFromMessages(chatMessages)
   }, [chatMessages, syncFromMessages])
@@ -235,7 +273,6 @@ export default function MomaiDocsPage() {
   const [inlineSourceMode, setInlineSourceMode] = useState<'none' | 'url' | 'text' | 'discover'>('none')
 
   // Host & system state
-  const [capabilities, setCapabilities] = useState<any>(() => initialCache?.capabilities || null)
   const [llmProviders, setLlmProviders] = useState<
     Array<{ id: string; name: string; models: Array<{ id: string; label: string }> }>
   >(() => initialCache?.llmProviders || [])
@@ -259,9 +296,17 @@ export default function MomaiDocsPage() {
   const [unseenArtifactIds, setUnseenArtifactIds] = useState<string[]>([])
   const [loading, setLoading] = useState(() => !initialCache)
   const [busyMessage, setBusyMessage] = useState<string | null>(null)
+  const [refineBusy, setRefineBusy] = useState(false)
+  const [discoverBusy, setDiscoverBusy] = useState(false)
+  const [inlineSourceBusy, setInlineSourceBusy] = useState(false)
+  const [addLinkBusy, setAddLinkBusy] = useState(false)
+  const [renameArtifactBusy, setRenameArtifactBusy] = useState(false)
   const [genStep, setGenStep] = useState(0)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
+  const [errorBannerExpanded, setErrorBannerExpanded] = useState(false)
   const [modal, setModal] = useState<ModalKind>('none')
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmActionState | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
 
   // Modal & context menu fields
   const [projectContextMenu, setProjectContextMenu] = useState<{ x: number; y: number; project: any } | null>(null)
@@ -294,23 +339,43 @@ export default function MomaiDocsPage() {
   const [brandModalMode, setBrandModalMode] = useState<'closed' | 'manage' | 'select_style'>('closed')
   const [letterheadAnalysis, setLetterheadAnalysis] = useState<LetterheadAnalysisSummary | null>(null)
   const [brandExtracting, setBrandExtracting] = useState(false)
+  const loadProjectDataRef = useRef<(projectId: string) => Promise<void>>(async () => {})
+  const genPollRef = useRef<number | null>(null)
+  const genPollTokenRef = useRef(0)
+  const mountedRef = useRef(true)
 
   async function handleExtractBrandFromFile(file: File) {
+    setLetterheadAnalysis(null)
+    const intakeError = validateFileForIntake(file, FILE_INTAKE_POLICIES.brandDocument)
+    if (intakeError) {
+      const message = formatFileIntakeError(intakeError, t)
+      setErrorBanner(message)
+      throw new Error(message)
+    }
     setBrandExtracting(true)
     try {
       const base64 = await fileToBase64(file)
       setLetterheadFile({ name: file.name, base64 })
-      if (!activeProject?.id) return
+      if (!activeProjectIdRef.current) return
       const res = await sdk.api.post(`/extensions/${EXT_ID}/brand-kits`, {
         action: 'extract',
-        projectId: activeProject.id,
+        projectId: activeProjectIdRef.current,
         fileName: file.name,
         fileBase64: base64
       })
-      if (res?.ok) {
-        if (res.data?.brandKit) setBrandKit(res.data.brandKit)
-        setLetterheadAnalysis(res.data?.analysis || null)
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok) {
+        if (parsed.data?.brandKit) setBrandKit(parsed.data.brandKit)
+        setLetterheadAnalysis(parsed.data?.analysis || null)
+      } else {
+        const message = parsed.error || t('Falha ao ler arquivo')
+        setErrorBanner(message)
+        throw new Error(message)
       }
+    } catch (err: any) {
+      const message = err?.message || t('Falha ao ler arquivo')
+      setErrorBanner(message)
+      throw new Error(message)
     } finally {
       setBrandExtracting(false)
     }
@@ -322,7 +387,6 @@ export default function MomaiDocsPage() {
     }
     setBrandModalMode('closed')
   }
-  const [diagnostics, setDiagnostics] = useState<any>(null)
   const [voices, setVoices] = useState<any[]>(() => initialCache?.voices || [])
   const [voiceA, setVoiceA] = useState('')
   const [voiceB, setVoiceB] = useState('')
@@ -338,13 +402,14 @@ export default function MomaiDocsPage() {
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null)
   const [videoPlaying, setVideoPlaying] = useState(false)
   const [videoLoading, setVideoLoading] = useState(false)
+  const [videoRetryNonce, setVideoRetryNonce] = useState(0)
   const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null)
   const [audioLoading, setAudioLoading] = useState(false)
+  const [audioRetryNonce, setAudioRetryNonce] = useState(0)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const creatingProjectRef = useRef(false)
   const chatAttachInputRef = useRef<HTMLInputElement | null>(null)
-  const genAbortRef = useRef(false)
   const videoRef = useRef<HTMLVideoElement | null>(null)
 
   useEffect(() => {
@@ -362,13 +427,12 @@ export default function MomaiDocsPage() {
         artifactId: activeArtifact.id,
         format: 'mp4'
       })
-      .then((res: any) => {
+      .then(async (res: any) => {
         if (cancelled) return
-        if (res?.data?.ok && res.data?.base64) {
-          const bin = atob(res.data.base64)
-          const bytes = new Uint8Array(bin.length)
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-          const blob = new Blob([bytes], { type: 'video/mp4' })
+        const parsed = unwrapApiResponse(res)
+        if (parsed.ok && parsed.data?.base64) {
+          const blob = await decodeBase64ToBlob(parsed.data.base64, 'video/mp4')
+          if (cancelled) return
           createdUrl = URL.createObjectURL(blob)
           setVideoPreviewUrl(createdUrl)
         } else {
@@ -385,7 +449,7 @@ export default function MomaiDocsPage() {
       cancelled = true
       if (createdUrl) URL.revokeObjectURL(createdUrl)
     }
-  }, [activeArtifact?.id, activeArtifact?.currentVersion, activeArtifact?.exportFiles?.mp4])
+  }, [activeArtifact?.id, activeArtifact?.currentVersion, activeArtifact?.exportFiles?.mp4, videoRetryNonce])
 
   useEffect(() => {
     const audioFmt = activeArtifact?.exportFiles?.mp3
@@ -406,13 +470,15 @@ export default function MomaiDocsPage() {
         artifactId: activeArtifact.id,
         format: audioFmt
       })
-      .then((res: any) => {
+      .then(async (res: any) => {
         if (cancelled) return
-        if (res?.data?.ok && res.data?.base64) {
-          const bin = atob(res.data.base64)
-          const bytes = new Uint8Array(bin.length)
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-          const blob = new Blob([bytes], { type: audioFmt === 'wav' ? 'audio/wav' : 'audio/mpeg' })
+        const parsed = unwrapApiResponse(res)
+        if (parsed.ok && parsed.data?.base64) {
+          const blob = await decodeBase64ToBlob(
+            parsed.data.base64,
+            audioFmt === 'wav' ? 'audio/wav' : 'audio/mpeg'
+          )
+          if (cancelled) return
           createdUrl = URL.createObjectURL(blob)
           setAudioPreviewUrl(createdUrl)
         } else {
@@ -429,7 +495,7 @@ export default function MomaiDocsPage() {
       cancelled = true
       if (createdUrl) URL.revokeObjectURL(createdUrl)
     }
-  }, [activeArtifact?.id, activeArtifact?.currentVersion, activeArtifact?.exportFiles?.mp3, activeArtifact?.exportFiles?.wav])
+  }, [activeArtifact?.id, activeArtifact?.currentVersion, activeArtifact?.exportFiles?.mp3, activeArtifact?.exportFiles?.wav, audioRetryNonce])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -438,10 +504,8 @@ export default function MomaiDocsPage() {
         setEditingTitle(false)
         return
       }
-      if (modal !== 'none') {
-        setModal('none')
-        return
-      }
+      // ModalShell handles Escape for the topmost dialog (and stops propagation).
+      if (hasOpenModal()) return
       if (view === 'export' || view === 'generating') {
         setView('workspace')
       } else if (view === 'template_detail') {
@@ -452,7 +516,7 @@ export default function MomaiDocsPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [editingTitle, modal, view])
+  }, [editingTitle, view])
 
   // The host keeps extension pages mounted while the user switches tabs, so a
   // new click on this extension's sidebar icon has to bring the studio back to
@@ -499,19 +563,26 @@ export default function MomaiDocsPage() {
 
   useEffect(() => {
     const unsubLocale = sdk.i18n?.onLocaleChange?.((loc: string) => setLocale(resolveLocale(loc)))
-    const unsubProvider = sdk.llm?.onProviderChange?.((caps: any) => setCapabilities(caps))
     const unsubJobs = sdk.jobs?.subscribe?.((job: any) => {
       if (job.extensionId && job.extensionId !== EXT_ID) return
       setJobs((prev) => [job, ...prev.filter((j) => j.jobId !== job.jobId)])
-      if (job.status === 'done' && activeProject) {
-        void loadProjectData(activeProject.id)
+      if (job.status === 'done') {
+        const activeId = activeProjectIdRef.current
+        if (activeId) void loadProjectDataRef.current(activeId)
       }
     })
     void bootstrap()
     return () => {
       unsubLocale?.()
-      unsubProvider?.()
       unsubJobs?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      stopGenerationPoll()
     }
   }, [])
 
@@ -524,13 +595,15 @@ export default function MomaiDocsPage() {
       sdk.api.get(`/extensions/${EXT_ID}/templates`, { locale })
     ]).then(([projectsRes, templatesRes]) => {
       if (cancelled) return
-      if (projectsRes?.ok && Array.isArray(projectsRes.data?.projects)) {
-        setProjects(projectsRes.data.projects)
-        writeBootstrapCache({ projects: projectsRes.data.projects })
+      const projectsParsed = unwrapApiResponse(projectsRes)
+      const templatesParsed = unwrapApiResponse(templatesRes)
+      if (projectsParsed.ok && Array.isArray(projectsParsed.data?.projects)) {
+        setProjects(projectsParsed.data.projects)
+        writeBootstrapCache({ projects: projectsParsed.data.projects })
       }
-      if (templatesRes?.ok && Array.isArray(templatesRes.data?.templates)) {
-        setTemplates(templatesRes.data.templates)
-        writeBootstrapCache({ templates: templatesRes.data.templates })
+      if (templatesParsed.ok && Array.isArray(templatesParsed.data?.templates)) {
+        setTemplates(templatesParsed.data.templates)
+        writeBootstrapCache({ templates: templatesParsed.data.templates })
       }
     }).catch(() => {})
     return () => {
@@ -541,29 +614,28 @@ export default function MomaiDocsPage() {
   async function bootstrap() {
     if (!initialCache) setLoading(true)
 
-    // Hydrate host capabilities, voices, jobs and provider models in the background
-    // so remote model queries never block the initial render.
+    // Hydrate voices, jobs and provider models in the background so remote
+    // model queries never block the initial render.
     void (async () => {
       try {
-        const [capsRes, voicesRes, jobsRes, provRes, keysRes, localModelsRes] = await Promise.all([
-          sdk.llm?.getCapabilities?.().catch(() => null),
+        const [voicesRes, jobsRes, provRes, keysRes, localModelsRes] = await Promise.all([
           sdk.tts?.listVoices?.().catch(() => []),
           sdk.jobs?.list?.(EXT_ID).catch(() => ({ ok: false, data: [] })),
           sdk.api.get('/llm/providers').catch(() => null),
           sdk.api.get('/llm/keys').catch(() => null),
           sdk.api.get('/llm/models').catch(() => null)
         ])
-        if (capsRes) {
-          setCapabilities(capsRes)
-          writeBootstrapCache({ capabilities: capsRes })
-        }
         if (Array.isArray(voicesRes)) {
           setVoices(voicesRes)
           writeBootstrapCache({ voices: voicesRes })
         }
-        if (jobsRes?.ok && Array.isArray(jobsRes.data)) setJobs(jobsRes.data)
-        if (provRes?.ok && Array.isArray(provRes.data?.providers)) {
-          const keyMap: Record<string, any> = keysRes?.ok ? keysRes.data?.keys || keysRes.data || {} : {}
+        const jobsParsed = unwrapApiResponse(jobsRes)
+        if (jobsParsed.ok && Array.isArray(jobsParsed.data)) setJobs(jobsParsed.data)
+        const provParsed = unwrapApiResponse(provRes)
+        const keysParsed = unwrapApiResponse(keysRes)
+        const localModelsParsed = unwrapApiResponse(localModelsRes)
+        if (provParsed.ok && Array.isArray(provParsed.data?.providers)) {
+          const keyMap: Record<string, any> = keysParsed.ok ? keysParsed.data?.keys || keysParsed.data || {} : {}
           const normalizeModel = (m: any): { id: string; label: string } | null => {
             if (typeof m === 'string' && m.trim()) return { id: m, label: m }
             if (m && typeof m === 'object' && (m.id || m.name)) {
@@ -571,19 +643,20 @@ export default function MomaiDocsPage() {
             }
             return null
           }
-          const localDownloaded = Array.isArray(localModelsRes?.data?.models)
-            ? localModelsRes.data.models.map(normalizeModel).filter(Boolean)
+          const localDownloaded = Array.isArray(localModelsParsed.data?.models)
+            ? localModelsParsed.data.models.map(normalizeModel).filter(Boolean)
             : []
           const enriched = await Promise.all(
-            provRes.data.providers.map(async (p: any) => {
+            provParsed.data.providers.map(async (p: any) => {
               const keyEntry = keyMap[p.id] || keyMap[String(p.id).toLowerCase()]
               const isConfigured = p.id === 'local' || !p.requires_key || Boolean(keyEntry?.configured)
               let rawModels: any[] = Array.isArray(p.models) ? p.models : []
               if (p.id === 'local' && localDownloaded.length > 0) {
                 rawModels = localDownloaded
               } else if (isConfigured && p.id !== 'local') {
-                const dyn = await sdk.api.post('/llm/models', { provider: p.id }).catch(() => null)
-                if (dyn?.ok && Array.isArray(dyn.data?.models) && dyn.data.models.length > 0) {
+                const dynRes = await sdk.api.post('/llm/models', { provider: p.id }).catch(() => null)
+                const dyn = unwrapApiResponse(dynRes)
+                if (dyn.ok && Array.isArray(dyn.data?.models) && dyn.data.models.length > 0) {
                   rawModels = dyn.data.models
                 }
               }
@@ -602,7 +675,8 @@ export default function MomaiDocsPage() {
       const fetchProjectsWithRetry = async () => {
         for (let attempt = 0; attempt < 4; attempt++) {
           const res = await sdk.api.get(`/extensions/${EXT_ID}/projects`, { locale })
-          if (res?.ok && Array.isArray(res.data?.projects)) return res.data.projects as any[]
+          const parsed = unwrapApiResponse(res)
+          if (parsed.ok && Array.isArray(parsed.data?.projects)) return parsed.data.projects as any[]
           if (attempt < 3) await new Promise((r) => setTimeout(r, 1200))
         }
         return null
@@ -616,7 +690,8 @@ export default function MomaiDocsPage() {
         setProjects(loadedProjects)
         writeBootstrapCache({ projects: loadedProjects })
       }
-      const loadedTemplates = tplRes?.ok && Array.isArray(tplRes.data?.templates) ? tplRes.data.templates : undefined
+      const tplParsed = unwrapApiResponse(tplRes)
+      const loadedTemplates = tplParsed.ok && Array.isArray(tplParsed.data?.templates) ? tplParsed.data.templates : undefined
       if (loadedTemplates && currentLocaleRef.current === locale) {
         setTemplates(loadedTemplates)
         writeBootstrapCache({ templates: loadedTemplates })
@@ -625,10 +700,12 @@ export default function MomaiDocsPage() {
       // Resume active generation if user navigated away and came back
       if (loadedProjects) {
         try {
-          const rawGen = sessionStorage.getItem('momai-docs:active-gen')
-          if (rawGen) {
-            const parsed = JSON.parse(rawGen)
-            const proj = loadedProjects.find((p: any) => p.id === parsed.projectId)
+          const entries = Object.values(readActiveGenerations(sessionStorage)).sort(
+            (a, b) => Number(b.startedAt || 0) - Number(a.startedAt || 0)
+          )
+          const latest = entries[0]
+          if (latest) {
+            const proj = loadedProjects.find((p: any) => p.id === latest.projectId)
             if (proj) {
               await openProject(proj)
               return
@@ -643,28 +720,42 @@ export default function MomaiDocsPage() {
     }
   }
 
+  function stopGenerationPoll() {
+    if (genPollRef.current !== null) {
+      window.clearInterval(genPollRef.current)
+      genPollRef.current = null
+    }
+    genPollTokenRef.current += 1
+  }
+
   function pollGenerationUntilDone(projectId: string, toolId: string) {
+    stopGenerationPoll()
+    const token = genPollTokenRef.current
     setSelectedTool(toolId)
     if (!suppressGenerationAutoOpenRef.current) setView('generating')
     setBusyMessage(`${t('Gerando...')} (${toolId})`)
-    const poll = window.setInterval(async () => {
+    genPollRef.current = window.setInterval(async () => {
+      if (token !== genPollTokenRef.current || !mountedRef.current) return
       try {
         const artRes = await sdk.api.get(`/extensions/${EXT_ID}/artifacts`, { projectId, locale })
-        if (!artRes?.ok) return
-        const ag = artRes.data?.activeGeneration
-        const list = artRes.data?.artifacts || []
+        if (token !== genPollTokenRef.current || !mountedRef.current) return
+        const parsed = unwrapApiResponse(artRes)
+        if (!parsed.ok) return
+        const ag = parsed.data?.activeGeneration
+        const list = parsed.data?.artifacts || []
         if (ag) {
           const stepIdx = Math.min(
             GENERATING_STEPS.length - 1,
             Math.max(0, Math.floor((Number(ag.percent || 10) / 100) * GENERATING_STEPS.length))
           )
-          setGenStep(stepIdx)
+          if (activeProjectIdRef.current === projectId) setGenStep(stepIdx)
           return
         }
-        window.clearInterval(poll)
-        try {
-          sessionStorage.removeItem('momai-docs:active-gen')
-        } catch { }
+        stopGenerationPoll()
+        for (const entry of activeGenerationsForProject(sessionStorage, projectId)) {
+          removeActiveGeneration(sessionStorage, entry.requestId)
+        }
+        if (activeProjectIdRef.current !== projectId) return
         setBusyMessage(null)
         setArtifacts(list)
         if (list[0]) {
@@ -679,7 +770,9 @@ export default function MomaiDocsPage() {
           setView(list[0] ? 'export' : 'workspace')
         }
       } catch {
-        window.clearInterval(poll)
+        if (token !== genPollTokenRef.current || !mountedRef.current) return
+        stopGenerationPoll()
+        if (activeProjectIdRef.current !== projectId) return
         setBusyMessage(null)
         if (!suppressGenerationAutoOpenRef.current) setView('workspace')
       }
@@ -691,7 +784,7 @@ export default function MomaiDocsPage() {
       const fetchWithRetry = async (path: string) => {
         for (let attempt = 0; attempt < 2; attempt++) {
           const res = await sdk.api.get(path, { projectId, locale, _ts: Date.now() }).catch(() => null)
-          if (res?.ok) return res
+          if (unwrapApiResponse(res).ok) return res
           if (attempt === 0) await new Promise((r) => setTimeout(r, 350))
         }
         return null
@@ -704,8 +797,11 @@ export default function MomaiDocsPage() {
       ])
       if (activeProjectIdRef.current && activeProjectIdRef.current !== projectId) return
 
-      const nextSources = srcRes?.ok ? srcRes.data?.sources || [] : null
-      const nextArtifacts = artRes?.ok ? artRes.data?.artifacts || [] : null
+      const srcParsed = unwrapApiResponse(srcRes)
+      const artParsed = unwrapApiResponse(artRes)
+      const bkParsed = unwrapApiResponse(bkRes)
+      const nextSources = srcParsed.ok ? srcParsed.data?.sources || [] : null
+      const nextArtifacts = artParsed.ok ? artParsed.data?.artifacts || [] : null
 
       if (nextSources !== null) setSources(nextSources)
       if (nextArtifacts !== null) {
@@ -728,40 +824,46 @@ export default function MomaiDocsPage() {
         writeProjectCache(projectId, merged)
       }
 
-      if (artRes?.ok) {
-        const list = artRes.data?.artifacts || []
-        if (artRes.data?.activeGeneration) {
-          pollGenerationUntilDone(projectId, artRes.data.activeGeneration.toolId || selectedTool)
+      if (artParsed.ok) {
+        const list = artParsed.data?.artifacts || []
+        if (artParsed.data?.activeGeneration) {
+          pollGenerationUntilDone(projectId, artParsed.data.activeGeneration.toolId || selectedTool)
           return
         }
         try {
-          const rawGen = sessionStorage.getItem('momai-docs:active-gen')
-          if (rawGen) {
-            const parsed = JSON.parse(rawGen)
-            if (parsed.projectId === projectId) {
-              sessionStorage.removeItem('momai-docs:active-gen')
-              if (list[0] && Number(list[0].createdAt || 0) >= Number(parsed.startedAt || 0)) {
-                setExportTab('export')
-                if (!suppressGenerationAutoOpenRef.current) setView('export')
+          const entries = activeGenerationsForProject(sessionStorage, projectId)
+          if (entries.length > 0) {
+            let shouldOpenExport = false
+            for (const entry of entries) {
+              removeActiveGeneration(sessionStorage, entry.requestId)
+              if (list[0] && Number(list[0].createdAt || 0) >= Number(entry.startedAt || 0)) {
+                shouldOpenExport = true
               }
+            }
+            if (shouldOpenExport && activeProjectIdRef.current === projectId) {
+              setExportTab('export')
+              if (!suppressGenerationAutoOpenRef.current) setView('export')
             }
           }
         } catch { }
       }
-      if (bkRes?.ok) setBrandKit(bkRes.data?.brandKit || null)
+      if (bkParsed.ok) setBrandKit(bkParsed.data?.brandKit || null)
     } finally {
       if (!activeProjectIdRef.current || activeProjectIdRef.current === projectId) {
         setLoadingProjectData(false)
       }
     }
   }
+  loadProjectDataRef.current = loadProjectData
 
   async function openProject(proj: any) {
+    stopGenerationPoll()
+    setBusyMessage(null)
     suppressGenerationAutoOpenRef.current = false
     activeProjectIdRef.current = proj.id
     setActiveProject(proj)
     setSuggestions([])
-    setChatMessages([])
+    applyChatMessages([])
     setMobilePanel('chat')
     setView('workspace')
 
@@ -785,13 +887,18 @@ export default function MomaiDocsPage() {
       sdk.storage?.get?.(chatKey).catch(() => null),
       loadProjectData(proj.id)
     ])
-    if (activeProjectIdRef.current === proj.id && Array.isArray(savedChat) && savedChat.length > 0) {
-      setChatMessages(savedChat)
+    if (
+      activeProjectIdRef.current === proj.id &&
+      Array.isArray(savedChat) &&
+      savedChat.length > 0 &&
+      chatMessagesRef.current.length === 0
+    ) {
+      applyChatMessages(savedChat)
     }
   }
 
   async function createInstantProject(initialName = t('Projeto sem título'), profile = 'general') {
-    if (creatingProjectRef.current) return
+    if (creatingProjectRef.current) return null
     creatingProjectRef.current = true
     setBusyMessage(t('Criando projeto...'))
     try {
@@ -801,57 +908,82 @@ export default function MomaiDocsPage() {
         profile,
         locale
       })
-      setBusyMessage(null)
-      if (res?.ok && res.data?.project) {
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.project) {
+        const created = parsed.data.project
         setProjects((prev) => {
-          const next = [res.data.project, ...prev.filter((p) => p.id !== res.data.project.id)]
+          const next = [created, ...prev.filter((p) => p.id !== created.id)]
           writeBootstrapCache({ projects: next })
           return next
         })
-        await openProject(res.data.project)
+        await openProject(created)
+        return created
       }
+      setErrorBanner(parsed.error || t('Falha ao criar projeto.'))
+      return null
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao criar projeto.'))
+      return null
     } finally {
       creatingProjectRef.current = false
       setBusyMessage(null)
     }
   }
 
-  async function saveProjectTitle(projectId: string, nextName: string) {
+  async function saveProjectTitle(projectId: string, nextName: string): Promise<boolean> {
     const clean = nextName.trim().slice(0, 72)
-    if (!clean) return
-    const res = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
-      action: 'update',
-      projectId,
-      name: clean,
-      titleLocked: true
-    })
-    if (res?.ok && res.data?.project) {
-      if (activeProject?.id === projectId) {
-        setActiveProject(res.data.project)
-      }
-      setProjects((prev) => {
-        const next = prev.map((p) => (p.id === projectId ? res.data.project : p))
-        writeBootstrapCache({ projects: next })
-        return next
+    if (!clean) return false
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
+        action: 'update',
+        projectId,
+        name: clean,
+        titleLocked: true
       })
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.project) {
+        const updated = parsed.data.project
+        if (activeProjectIdRef.current === projectId) {
+          setActiveProject(updated)
+        }
+        setProjects((prev) => {
+          const next = prev.map((p) => (p.id === projectId ? updated : p))
+          writeBootstrapCache({ projects: next })
+          return next
+        })
+        return true
+      }
+      setErrorBanner(parsed.error || t('Falha ao salvar o título do projeto.'))
+      return false
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao salvar o título do projeto.'))
+      return false
     }
   }
 
   async function handleTogglePinProject(proj: any) {
-    const res = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
-      action: 'update',
-      projectId: proj.id,
-      pinned: !proj.pinned
-    })
-    if (res?.ok && res.data?.project) {
-      if (activeProject?.id === proj.id) {
-        setActiveProject(res.data.project)
-      }
-      setProjects((prev) => {
-        const next = prev.map((p) => (p.id === proj.id ? res.data.project : p))
-        writeBootstrapCache({ projects: next })
-        return next
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
+        action: 'update',
+        projectId: proj.id,
+        pinned: !proj.pinned
       })
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.project) {
+        const updated = parsed.data.project
+        if (activeProjectIdRef.current === proj.id) {
+          setActiveProject(updated)
+        }
+        setProjects((prev) => {
+          const next = prev.map((p) => (p.id === proj.id ? updated : p))
+          writeBootstrapCache({ projects: next })
+          return next
+        })
+      } else {
+        setErrorBanner(parsed.error || t('Falha ao atualizar o projeto.'))
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao atualizar o projeto.'))
     }
   }
 
@@ -882,24 +1014,27 @@ export default function MomaiDocsPage() {
     const formats = Object.keys(art.exportFiles || {})
     const primaryFormat = formats[0] || 'pdf'
     setBusyMessage(t('Exportando {format}...', { format: primaryFormat.toUpperCase() }))
-    const res = await sdk.api.post(`/extensions/${EXT_ID}/export`, {
-      artifactId: art.id,
-      format: primaryFormat
-    })
-    setBusyMessage(null)
-    if (res?.data?.ok && res.data?.base64) {
-      const bin = atob(res.data.base64)
-      const bytes = new Uint8Array(bin.length)
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-      const blob = new Blob([bytes])
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = res.data.fileName || `${art.title || 'momai-docs'}.${primaryFormat}`
-      a.click()
-      URL.revokeObjectURL(url)
-    } else {
-      setErrorBanner(res?.data?.error || t('Falha ao baixar arquivo.'))
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/export`, {
+        artifactId: art.id,
+        format: primaryFormat
+      })
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.base64) {
+        const blob = await decodeBase64ToBlob(parsed.data.base64)
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = parsed.data.fileName || `${art.title || 'momai-docs'}.${primaryFormat}`
+        a.click()
+        URL.revokeObjectURL(url)
+      } else {
+        setErrorBanner(parsed.error || t('Falha ao baixar arquivo.'))
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao baixar arquivo.'))
+    } finally {
+      setBusyMessage(null)
     }
   }
 
@@ -919,24 +1054,51 @@ export default function MomaiDocsPage() {
   }
 
   async function handleConfirmRenameArtifact() {
-    if (!renameArtifactTarget || !renameArtifactTarget.title.trim()) return
+    if (!renameArtifactTarget || !renameArtifactTarget.title.trim() || renameArtifactBusy) return
     const nextTitle = renameArtifactTarget.title.trim()
-    const res = await sdk.api.get(`/extensions/${EXT_ID}/artifacts?action=rename&artifactId=${encodeURIComponent(renameArtifactTarget.id)}&title=${encodeURIComponent(nextTitle)}`)
-    if (res?.data?.ok && res.data?.artifact) {
-      setArtifacts((prev) => prev.map((a) => (a.id === res.data.artifact.id ? res.data.artifact : a)))
-      if (activeArtifact?.id === res.data.artifact.id) setActiveArtifact(res.data.artifact)
+    setRenameArtifactBusy(true)
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/artifacts`, {
+        action: 'rename',
+        artifactId: renameArtifactTarget.id,
+        title: nextTitle
+      })
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.artifact) {
+        const updated = parsed.data.artifact
+        setArtifacts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
+        setActiveArtifact((prev: any) => (prev?.id === updated.id ? updated : prev))
+        setRenameArtifactTarget(null)
+      } else {
+        setErrorBanner(parsed.error || t('Falha ao renomear arquivo.'))
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao renomear arquivo.'))
+    } finally {
+      setRenameArtifactBusy(false)
     }
-    setRenameArtifactTarget(null)
   }
 
-  async function handleDeleteArtifact(art: any) {
-    const res = await sdk.api.get(`/extensions/${EXT_ID}/artifacts?action=delete&artifactId=${encodeURIComponent(art.id)}`)
-    if (res?.data?.ok) {
-      setArtifacts((prev) => prev.filter((a) => a.id !== art.id))
-      if (activeArtifact?.id === art.id) {
-        setActiveArtifact(null)
-        setView('workspace')
+  async function handleDeleteArtifact(art: any): Promise<boolean> {
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/artifacts`, {
+        action: 'delete',
+        artifactId: art.id
+      })
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok) {
+        setArtifacts((prev) => prev.filter((a) => a.id !== art.id))
+        if (activeArtifact?.id === art.id) {
+          setActiveArtifact(null)
+          setView('workspace')
+        }
+        return true
       }
+      setErrorBanner(parsed.error || t('Falha ao excluir arquivo.'))
+      return false
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao excluir arquivo.'))
+      return false
     }
   }
 
@@ -956,74 +1118,102 @@ export default function MomaiDocsPage() {
     if (!targetProj) return
     if (targetProj.titleLocked) return
     const curName = String(targetProj.name || '').trim()
-    const untitled = [t('Projeto sem título'), 'Projeto sem título', t('Novo Projeto'), 'Novo Projeto']
-    if (curName && !untitled.includes(curName)) return
+    if (curName && !isUntitledProject(curName, locale)) return
     const cleaned = candidate
       .replace(/\.[a-z0-9]{2,5}$/i, '')
       .replace(/^https?:\/\/(www\.)?/i, '')
       .trim()
       .slice(0, 56)
-    if (!cleaned || untitled.includes(cleaned)) return
+    if (!cleaned || isUntitledProject(cleaned, locale)) return
     await saveProjectTitle(targetProj.id, cleaned)
   }
 
   async function handleCreateProject(e: React.FormEvent) {
     e.preventDefault()
     if (!newProjName.trim()) return
-    setModal('none')
-    await createInstantProject(newProjName.trim(), newProjProfile)
-    setNewProjName('')
-  }
-
-  async function handleDeleteProject(projectId: string, e?: React.MouseEvent) {
-    e?.stopPropagation()
-    const res = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
-      action: 'delete',
-      projectId
-    })
-    if (res?.ok) {
-      setProjects((prev) => {
-        const next = prev.filter((p) => p.id !== projectId)
-        writeBootstrapCache({ projects: next })
-        return next
-      })
-      setSelectedProjectIds((prev) => prev.filter((id) => id !== projectId))
-      if (activeProject?.id === projectId) {
-        setActiveProject(null)
-        setView('projects')
-      }
+    const created = await createInstantProject(newProjName.trim(), newProjProfile)
+    if (created) {
+      setNewProjName('')
+      setModal('none')
     }
   }
 
-  async function handleBulkDeleteProjects() {
-    if (selectedProjectIds.length === 0) return
-    const idsToDelete = [...selectedProjectIds]
-    const res = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
-      action: 'delete_many',
-      projectIds: idsToDelete
-    })
-    if (res?.ok) {
-      const deletedSet = new Set<string>(Array.isArray(res.data?.deleted) ? res.data.deleted : idsToDelete)
-      setProjects((prev) => {
-        const next = prev.filter((p) => !deletedSet.has(p.id))
-        writeBootstrapCache({ projects: next })
-        return next
+  async function performDeleteProject(projectId: string): Promise<boolean> {
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
+        action: 'delete',
+        projectId
       })
-      if (activeProject && deletedSet.has(activeProject.id)) {
-        setActiveProject(null)
-        setView('projects')
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok) {
+        setProjects((prev) => {
+          const next = prev.filter((p) => p.id !== projectId)
+          writeBootstrapCache({ projects: next })
+          return next
+        })
+        setSelectedProjectIds((prev) => prev.filter((id) => id !== projectId))
+        if (activeProjectIdRef.current === projectId) {
+          activeProjectIdRef.current = null
+          stopGenerationPoll()
+          setActiveProject(null)
+          setView('projects')
+        }
+        return true
       }
-      setSelectedProjectIds([])
-      setSidebarSelectMode(false)
+      setErrorBanner(parsed.error || t('Falha ao excluir projeto.'))
+      return false
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao excluir projeto.'))
+      return false
+    }
+  }
+
+  async function performBulkDeleteProjects(idsToDelete: string[]): Promise<boolean> {
+    if (idsToDelete.length === 0) return true
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
+        action: 'delete_many',
+        projectIds: idsToDelete
+      })
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok) {
+        const deletedSet = new Set<string>(Array.isArray(parsed.data?.deleted) ? parsed.data.deleted : idsToDelete)
+        setProjects((prev) => {
+          const next = prev.filter((p) => !deletedSet.has(p.id))
+          writeBootstrapCache({ projects: next })
+          return next
+        })
+        if (activeProjectIdRef.current && deletedSet.has(activeProjectIdRef.current)) {
+          activeProjectIdRef.current = null
+          stopGenerationPoll()
+          setActiveProject(null)
+          setView('projects')
+        }
+        setSelectedProjectIds([])
+        setSidebarSelectMode(false)
+        return true
+      }
+      setErrorBanner(parsed.error || t('Falha ao excluir projetos.'))
+      return false
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao excluir projetos.'))
+      return false
     }
   }
 
   async function handleFileDrop(files: FileList | null) {
-    if (!files || !activeProject) return
+    if (!files || !activeProjectIdRef.current) return
     setErrorBanner(null)
-    const projectId = activeProject.id
+    const projectId = activeProjectIdRef.current
+    const currentProject = activeProject
     let uploadedCount = 0
     for (const file of Array.from(files)) {
+      if (activeProjectIdRef.current !== projectId) break
+      const intakeError = validateFileForIntake(file, FILE_INTAKE_POLICIES.sourceFile)
+      if (intakeError) {
+        setErrorBanner(formatFileIntakeError(intakeError, t))
+        continue
+      }
       const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       const optimistic = {
         id: tempId,
@@ -1039,6 +1229,7 @@ export default function MomaiDocsPage() {
       setSources((prev) => [optimistic, ...prev])
       try {
         const base64 = await fileToBase64(file)
+        if (activeProjectIdRef.current !== projectId) break
         const res = await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
           locale,
           projectId,
@@ -1048,33 +1239,38 @@ export default function MomaiDocsPage() {
           contentBase64: base64,
           deferAutoTitle: true
         })
-        if (res?.data?.source) {
+        const parsed = unwrapApiResponse(res)
+        if (activeProjectIdRef.current !== projectId) break
+        if (parsed.ok && parsed.data?.source) {
           uploadedCount += 1
           setSources((prev) => [
-            res.data.source,
-            ...prev.filter((s) => s.id !== tempId && s.id !== res.data.source.id)
+            parsed.data.source,
+            ...prev.filter((s) => s.id !== tempId && s.id !== parsed.data.source.id)
           ])
-          if (res.data.project) applyUpdatedProject(res.data.project)
+          if (parsed.data.project) applyUpdatedProject(parsed.data.project)
         } else {
           setSources((prev) => prev.filter((s) => s.id !== tempId))
-          const errMsg = res?.data?.error || res?.data?.message
+          const errMsg = parsed.error || parsed.data?.message
           if (errMsg) setErrorBanner(String(errMsg))
         }
       } catch (err: any) {
-        setSources((prev) => prev.filter((s) => s.id !== tempId))
+        if (activeProjectIdRef.current === projectId) {
+          setSources((prev) => prev.filter((s) => s.id !== tempId))
+        }
         setErrorBanner(err?.message || t('Erro ao processar {name}', { name: file.name }))
       }
     }
 
-    if (uploadedCount > 0 && !activeProject.titleLocked) {
+    if (uploadedCount > 0 && currentProject && !currentProject.titleLocked && activeProjectIdRef.current === projectId) {
       try {
         const titleRes = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
           action: 'auto_title',
           projectId,
           locale
         })
-        if (titleRes?.data?.project) {
-          applyUpdatedProject(titleRes.data.project)
+        const parsedTitle = unwrapApiResponse(titleRes)
+        if (parsedTitle.ok && parsedTitle.data?.project && activeProjectIdRef.current === projectId) {
+          applyUpdatedProject(parsedTitle.data.project)
         }
       } catch {
         // Non-fatal: keep existing project title if auto-title fails
@@ -1084,13 +1280,12 @@ export default function MomaiDocsPage() {
 
   async function handleAddLinkSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!activeProject || !addLinkValue.trim()) return
+    if (!activeProjectIdRef.current || !addLinkValue.trim() || addLinkBusy) return
     const val = addLinkValue.trim()
     const kind = addLinkKind
-    const projectId = activeProject.id
-    setModal('none')
-    setAddLinkValue('')
+    const projectId = activeProjectIdRef.current
     setErrorBanner(null)
+    setAddLinkBusy(true)
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     const title = kind === 'text' ? t('Nota {time}', { time: new Date().toLocaleTimeString(locale) }) : val
     setSources((prev) => [
@@ -1104,71 +1299,127 @@ export default function MomaiDocsPage() {
         kind,
         ...(kind === 'text' ? { title, text: val } : { url: val })
       })
-      if (res?.data?.source) {
-        setSources((prev) => [
-          res.data.source,
-          ...prev.filter((s) => s.id !== tempId && s.id !== res.data.source.id)
-        ])
-        if (res.data.project) applyUpdatedProject(res.data.project)
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.source) {
+        if (activeProjectIdRef.current === projectId) {
+          setSources((prev) => [
+            parsed.data.source,
+            ...prev.filter((s) => s.id !== tempId && s.id !== parsed.data.source.id)
+          ])
+          if (parsed.data.project) applyUpdatedProject(parsed.data.project)
+        }
+        setModal('none')
+        setAddLinkValue('')
       } else {
         setSources((prev) => prev.filter((s) => s.id !== tempId))
-        if (res?.data?.error) setErrorBanner(res.data.error)
+        setErrorBanner(parsed.error || t('Erro ao adicionar fonte'))
       }
     } catch (err: any) {
       setSources((prev) => prev.filter((s) => s.id !== tempId))
       setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
+    } finally {
+      setAddLinkBusy(false)
     }
   }
 
-  async function handleRemoveSource(sourceId: string) {
-    if (!activeProject) return
-    const res = await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
-      locale,
-      action: 'delete',
-      projectId: activeProject.id,
-      sourceId
-    })
-    if (res?.ok) {
-      setSources((prev) => prev.filter((s) => s.id !== sourceId))
+  async function performRemoveSource(sourceId: string): Promise<boolean> {
+    const projectId = activeProjectIdRef.current
+    if (!projectId) return false
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
+        locale,
+        action: 'delete',
+        projectId,
+        sourceId
+      })
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok) {
+        if (activeProjectIdRef.current === projectId) {
+          setSources((prev) => prev.filter((s) => s.id !== sourceId))
+        }
+        return true
+      }
+      setErrorBanner(parsed.error || t('Falha ao remover fonte.'))
+      return false
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao remover fonte.'))
+      return false
     }
   }
 
-  async function handleDiscoverSources(e: React.FormEvent) {
-    e.preventDefault()
-    if (!activeProject || !discoverQuery.trim()) return
+  async function addInlineSource(kind: 'url' | 'text', val: string): Promise<boolean> {
+    const projectId = activeProjectIdRef.current
+    if (!projectId || !val.trim()) return false
+    setErrorBanner(null)
+    setInlineSourceBusy(true)
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
+        locale,
+        projectId,
+        kind,
+        ...(kind === 'text'
+          ? { title: t('Nota {time}', { time: new Date().toLocaleTimeString(locale) }), text: val }
+          : { url: val })
+      })
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.source) {
+        if (activeProjectIdRef.current === projectId) {
+          setSources((prev) => [
+            parsed.data.source,
+            ...prev.filter((s) => s.id !== parsed.data.source.id)
+          ])
+          if (parsed.data.project) applyUpdatedProject(parsed.data.project)
+          else void maybeAutoTitleProject(parsed.data.source.title || val, projectId)
+        }
+        return true
+      }
+      setErrorBanner(parsed.error || t('Erro ao adicionar fonte'))
+      return false
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
+      return false
+    } finally {
+      setInlineSourceBusy(false)
+    }
+  }
+
+  async function handleDiscoverSources(e?: React.FormEvent): Promise<boolean> {
+    e?.preventDefault()
+    if (!activeProjectIdRef.current || !discoverQuery.trim() || discoverBusy) return false
+    const projectId = activeProjectIdRef.current
     setMobilePanel('sources')
-    setBusyMessage(t("Buscando fontes confiáveis..."))
+    setDiscoverBusy(true)
     setErrorBanner(null)
     try {
       const res = await sdk.api.post(`/extensions/${EXT_ID}/sources/discover`, {
         locale,
-        projectId: activeProject.id,
+        projectId,
         query: discoverQuery.trim(),
         limit: 6
       })
-      if (res?.ok && Array.isArray(res.data?.suggestions)) {
-        setSuggestions(res.data.suggestions)
-        if (res.data.suggestions.length === 0) {
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && Array.isArray(parsed.data?.suggestions)) {
+        if (activeProjectIdRef.current === projectId) setSuggestions(parsed.data.suggestions)
+        if (parsed.data.suggestions.length === 0) {
           setErrorBanner(t("Nenhuma sugestão encontrada para esse termo. Tente palavras-chave mais amplas."))
         }
-      } else {
-        setErrorBanner(res?.data?.error || t('Falha ao buscar fontes.'))
+        return true
       }
+      setErrorBanner(parsed.error || t('Falha ao buscar fontes.'))
+      return false
     } catch (err: any) {
       setErrorBanner(err?.message || t('Falha ao buscar fontes.'))
+      return false
     } finally {
-      setBusyMessage(null)
+      setDiscoverBusy(false)
     }
   }
 
   async function approveSuggestion(sug: any) {
-    if (!activeProject) return
-    const projectId = activeProject.id
+    if (!activeProjectIdRef.current) return
+    const projectId = activeProjectIdRef.current
     const kind = sug.kind === 'youtube' ? 'youtube' : 'url'
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-    setSuggestions((prev) =>
-      prev.filter((s) => (sug.id ? s.id !== sug.id : true) && (sug.url ? s.url !== sug.url : true))
-    )
     setSources((prev) => [
       { id: tempId, projectId, kind, title: sug.title || sug.url, status: 'indexing', active: true, totalChars: 0, totalChunks: 0 },
       ...prev
@@ -1181,17 +1432,25 @@ export default function MomaiDocsPage() {
         title: sug.title,
         url: sug.url
       })
-      if (res?.data?.source) {
-        setSources((prev) => [
-          res.data.source,
-          ...prev.filter((s) => s.id !== tempId && s.id !== res.data.source.id)
-        ])
-        if (res.data.project) applyUpdatedProject(res.data.project)
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.source) {
+        if (activeProjectIdRef.current === projectId) {
+          setSources((prev) => [
+            parsed.data.source,
+            ...prev.filter((s) => s.id !== tempId && s.id !== parsed.data.source.id)
+          ])
+          if (parsed.data.project) applyUpdatedProject(parsed.data.project)
+        }
+        setSuggestions((prev) =>
+          prev.filter((s) => (sug.id ? s.id !== sug.id : true) && (sug.url ? s.url !== sug.url : true))
+        )
       } else {
         setSources((prev) => prev.filter((s) => s.id !== tempId))
+        setErrorBanner(parsed.error || t('Erro ao adicionar fonte'))
       }
-    } catch {
+    } catch (err: any) {
       setSources((prev) => prev.filter((s) => s.id !== tempId))
+      setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
     }
   }
 
@@ -1219,106 +1478,126 @@ export default function MomaiDocsPage() {
       ])
     }
 
-    try {
-      sessionStorage.setItem(
-        'momai-docs:active-gen',
-        JSON.stringify({ projectId: projId, requestId: tempId, toolId, startedAt: Date.now() })
-      )
-    } catch { }
+    const startedAt = Date.now()
+    writeActiveGeneration(sessionStorage, { projectId: projId, requestId: tempId, toolId, startedAt })
+    let timedOut = false
 
     try {
-      let res = await sdk.api.post(`/extensions/${EXT_ID}/generate`, {
+      const initialRes = await sdk.api.post(`/extensions/${EXT_ID}/generate`, {
         ...payload,
         requestId: tempId,
         async: true,
         locale
       })
-      if (res?.data?.queued) {
-        const startedAt = Date.now()
+      let parsed = unwrapApiResponse(initialRes)
+      if (parsed.ok && parsed.data?.queued) {
         const maxWaitMs = 10 * 60_000
+        let finished = false
         while (Date.now() - startedAt < maxWaitMs) {
-          if (cancelledGenIdsRef.current.has(tempId)) return
+          if (!mountedRef.current || cancelledGenIdsRef.current.has(tempId)) return
           await new Promise((r) => setTimeout(r, 1500))
-          if (cancelledGenIdsRef.current.has(tempId)) return
+          if (!mountedRef.current || cancelledGenIdsRef.current.has(tempId)) return
           const pollRes = await sdk.api
             .get(`/extensions/${EXT_ID}/artifacts?projectId=${encodeURIComponent(projId)}&requestId=${encodeURIComponent(tempId)}`)
             .catch(() => null)
-          const st = pollRes?.data?.jobStatus
+          const pollParsed = unwrapApiResponse(pollRes)
+          const st = pollParsed.data?.jobStatus
           if (!st) continue
           if (typeof st.percent === 'number' || st.detail) {
-            setGeneratingItems((prev) =>
-              prev.map((item) =>
-                item.id === tempId
-                  ? {
-                    ...item,
-                    percent: typeof st.percent === 'number' ? st.percent : item.percent,
-                    stageDetail: st.detail || item.stageDetail
-                  }
-                  : item
+            if (mountedRef.current) {
+              setGeneratingItems((prev) =>
+                prev.map((item) =>
+                  item.id === tempId
+                    ? {
+                      ...item,
+                      percent: typeof st.percent === 'number' ? st.percent : item.percent,
+                      stageDetail: st.detail || item.stageDetail
+                    }
+                    : item
+                )
               )
-            )
+            }
           }
           if (st.status === 'done' && st.artifact) {
-            res = { ok: true, data: { ok: true, artifact: st.artifact } }
+            parsed = { ok: true, data: { ok: true, artifact: st.artifact }, raw: pollRes }
+            finished = true
             break
           }
           if (st.status === 'cancelled') {
-            res = { ok: true, data: { ok: false, cancelled: true } }
+            parsed = { ok: true, data: { ok: false, cancelled: true }, raw: pollRes }
+            finished = true
             break
           }
           if (st.status === 'error') {
-            res = { ok: true, data: { ok: false, error: st.error || t('Falha na geração.') } }
+            parsed = { ok: true, data: { ok: false, error: st.error || t('Falha na geração.') }, raw: pollRes }
+            finished = true
             break
           }
         }
+        if (!finished) timedOut = true
       }
-      if (cancelledGenIdsRef.current.has(tempId)) {
+      if (cancelledGenIdsRef.current.has(tempId)) return
+      if (timedOut) {
+        if (mountedRef.current) {
+          setGeneratingItems((prev) =>
+            prev.map((item) =>
+              item.id === tempId
+                ? { ...item, status: 'running', stageDetail: t('Continuando em segundo plano...') }
+                : item
+            )
+          )
+        }
         return
       }
-      if (res?.data?.ok && res.data?.artifact) {
-        setArtifacts((prev) => [res.data.artifact, ...prev.filter((a) => a.id !== res.data.artifact.id)])
-        setChatMessages((prev) =>
-          prev.map((m) =>
-            m.generation?.requestId === tempId
-              ? {
-                  ...m,
-                  generation: {
-                    ...m.generation,
-                    artifactId: res.data.artifact.id,
-                    label: res.data.artifact.title || m.generation.label
+      if (parsed.ok && parsed.data?.artifact) {
+        const artifact = parsed.data.artifact
+        if (activeProjectIdRef.current === projId) {
+          setArtifacts((prev) => [artifact, ...prev.filter((a) => a.id !== artifact.id)])
+          applyChatMessages((prev) =>
+            prev.map((m) =>
+              m.generation?.requestId === tempId
+                ? {
+                    ...m,
+                    generation: {
+                      ...m.generation,
+                      artifactId: artifact.id,
+                      label: artifact.title || m.generation.label
+                    }
                   }
-                }
-              : m
+                : m
+            )
           )
-        )
-        if (res.data.artifact.id) {
-          setUnseenArtifactIds((prev) => [res.data.artifact.id, ...prev.filter((id) => id !== res.data.artifact.id)])
+        }
+        if (artifact.id) {
+          setUnseenArtifactIds((prev) => [artifact.id, ...prev.filter((id) => id !== artifact.id)])
         }
         void sdk.badge?.set?.(true, EXT_ID)
-        void maybeAutoTitleProject(res.data.artifact.title || payload.instructions || label, projId)
+        void maybeAutoTitleProject(artifact.title || payload.instructions || label, projId)
         void sdk.notifications
           ?.send?.({
             title: t('Documento pronto'),
-            body: t('{title} foi gerado no MomAI Docs.', { title: res.data.artifact.title || label })
+            body: t('{title} foi gerado no MomAI Docs.', { title: artifact.title || label })
           })
           ?.catch?.(() => { })
-      } else if (!res?.data?.cancelled) {
-        const rawErr = res?.data?.error || res?.error || t('Falha na geração.')
-        setErrorBanner(
-          rawErr === 'llm_provider_request_failed'
-            ? t('O provedor de IA falhou ou ficou sobrecarregado (llm_provider_request_failed). Verifique se o modelo está ativo e tente novamente.')
-            : rawErr
-        )
+      } else if (!parsed.data?.cancelled) {
+        const rawErr = parsed.error || parsed.data?.error || t('Falha na geração.')
+        if (mountedRef.current) {
+          setErrorBanner(
+            rawErr === 'llm_provider_request_failed'
+              ? t('O provedor de IA falhou ou ficou sobrecarregado (llm_provider_request_failed). Verifique se o modelo está ativo e tente novamente.')
+              : rawErr
+          )
+        }
       }
     } catch (err: any) {
-      if (!cancelledGenIdsRef.current.has(tempId)) {
+      if (!cancelledGenIdsRef.current.has(tempId) && mountedRef.current) {
         setErrorBanner(err?.message || t('Falha na geração.'))
       }
     } finally {
-      try {
-        sessionStorage.removeItem('momai-docs:active-gen')
-      } catch { }
-      if (!cancelledGenIdsRef.current.has(tempId)) {
+      if (!timedOut) {
+        removeActiveGeneration(sessionStorage, tempId)
+      }
+      if (!timedOut && !cancelledGenIdsRef.current.has(tempId) && mountedRef.current) {
         setGeneratingItems((prev) => prev.filter((item) => item.id !== tempId))
       }
     }
@@ -1326,6 +1605,7 @@ export default function MomaiDocsPage() {
 
   function stopGeneratingItem(id: string) {
     cancelledGenIdsRef.current.add(id)
+    removeActiveGeneration(sessionStorage, id)
     setGeneratingItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, status: 'stopped' } : item))
     )
@@ -1409,7 +1689,7 @@ export default function MomaiDocsPage() {
   }
 
   async function handleRefine() {
-    if (!activeArtifact || !refineText.trim()) return
+    if (!activeArtifact || !refineText.trim() || refineBusy) return
     const targetArtifact = activeArtifact
     const instruction = refineText.trim()
     const refineSizeHint = resolveTargetSizeHint(targetArtifact.toolId, refineTargetSize, refineCustomTargetSize, locale)
@@ -1418,10 +1698,10 @@ export default function MomaiDocsPage() {
     const tempId = `refine-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
 
     addToHistory(instruction)
-    setRefineText('')
     setRefineTargetSize('auto')
     setRefineCustomTargetSize('')
     setErrorBanner(null)
+    setRefineBusy(true)
 
     setGeneratingItems((prev) => [
       {
@@ -1442,7 +1722,6 @@ export default function MomaiDocsPage() {
       ...prev
     ])
 
-    setStudioTab('generate')
     setMobilePanel('studio')
     setView('workspace')
 
@@ -1454,10 +1733,14 @@ export default function MomaiDocsPage() {
         locale
       })
       if (cancelledGenIdsRef.current.has(tempId)) return
-      if (res?.data?.ok && res.data?.artifact) {
-        const updated = res.data.artifact
-        setArtifacts((prev) => [updated, ...prev.filter((a) => a.id !== updated.id)])
-        setActiveArtifact((prev: any) => (prev?.id === updated.id ? updated : prev))
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.artifact) {
+        const updated = parsed.data.artifact
+        if (activeProjectIdRef.current === projId) {
+          setArtifacts((prev) => [updated, ...prev.filter((a) => a.id !== updated.id)])
+          setActiveArtifact((prev: any) => (prev?.id === updated.id ? updated : prev))
+        }
+        setRefineText('')
         if (updated.id) {
           setUnseenArtifactIds((prev) => [updated.id, ...prev.filter((id) => id !== updated.id)])
         }
@@ -1469,13 +1752,14 @@ export default function MomaiDocsPage() {
           })
           ?.catch?.(() => { })
       } else {
-        setErrorBanner(res?.data?.error || t('Falha ao refinar artefato.'))
+        setErrorBanner(parsed.error || parsed.data?.error || t('Falha ao refinar artefato.'))
       }
     } catch (err: any) {
       if (!cancelledGenIdsRef.current.has(tempId)) {
         setErrorBanner(err?.message || t('Falha ao refinar artefato.'))
       }
     } finally {
+      setRefineBusy(false)
       if (!cancelledGenIdsRef.current.has(tempId)) {
         setGeneratingItems((prev) => prev.filter((item) => item.id !== tempId))
       }
@@ -1485,24 +1769,27 @@ export default function MomaiDocsPage() {
   async function handleExport(format: string) {
     if (!activeArtifact) return
     setBusyMessage(t('Exportando {format}...', { format: format.toUpperCase() }))
-    const res = await sdk.api.post(`/extensions/${EXT_ID}/export`, {
-      artifactId: activeArtifact.id,
-      format
-    })
-    setBusyMessage(null)
-    if (res?.data?.ok && res.data?.base64) {
-      const bin = atob(res.data.base64)
-      const bytes = new Uint8Array(bin.length)
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-      const blob = new Blob([bytes])
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = res.data.fileName || `momai-docs.${format}`
-      a.click()
-      URL.revokeObjectURL(url)
-    } else {
-      setErrorBanner(res?.data?.error || t('Erro ao exportar.'))
+    try {
+      const res = await sdk.api.post(`/extensions/${EXT_ID}/export`, {
+        artifactId: activeArtifact.id,
+        format
+      })
+      const parsed = unwrapApiResponse(res)
+      if (parsed.ok && parsed.data?.base64) {
+        const blob = await decodeBase64ToBlob(parsed.data.base64)
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = parsed.data.fileName || `momai-docs.${format}`
+        a.click()
+        URL.revokeObjectURL(url)
+      } else {
+        setErrorBanner(parsed.error || t('Erro ao exportar.'))
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Erro ao exportar.'))
+    } finally {
+      setBusyMessage(null)
     }
   }
 
@@ -1515,9 +1802,12 @@ export default function MomaiDocsPage() {
         format,
         open: true
       })
-      if (!res?.data?.ok) {
-        setErrorBanner(res?.data?.error || t('Erro ao exportar.'))
+      const parsed = unwrapApiResponse(res)
+      if (!parsed.ok) {
+        setErrorBanner(parsed.error || t('Erro ao exportar.'))
       }
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Erro ao exportar.'))
     } finally {
       setBusyMessage(null)
     }
@@ -1525,13 +1815,22 @@ export default function MomaiDocsPage() {
 
   async function addBrandImageFromFile(file: File | null | undefined, target: 'header' | 'footer') {
     if (!file) return
-    if (!/^image\/(png|jpe?g|webp)$/i.test(file.type) && !/\.(png|jpe?g|webp)$/i.test(file.name)) {
-      setErrorBanner(t("Envie uma imagem PNG, JPG ou WEBP para o timbre."))
+    const intakeError = validateFileForIntake(file, FILE_INTAKE_POLICIES.brandImage)
+    if (intakeError) {
+      setErrorBanner(
+        intakeError.code === 'unsupported_type'
+          ? t("Envie uma imagem PNG, JPG ou WEBP para o timbre.")
+          : formatFileIntakeError(intakeError, t)
+      )
       return
     }
-    const base64 = await fileToBase64(file)
-    if (target === 'header') setBrandHeaderLogo({ name: file.name, base64 })
-    else setBrandFooterLogo({ name: file.name, base64 })
+    try {
+      const base64 = await fileToBase64(file)
+      if (target === 'header') setBrandHeaderLogo({ name: file.name, base64 })
+      else setBrandFooterLogo({ name: file.name, base64 })
+    } catch (err: any) {
+      setErrorBanner(err?.message || t('Falha ao ler arquivo'))
+    }
   }
 
   async function pasteBrandImageFromClipboard(target: 'header' | 'footer') {
@@ -1554,57 +1853,76 @@ export default function MomaiDocsPage() {
     if (!files) return
     const list = Array.from(files)
     const next: Array<{ id: string; name: string; mimeType: string; base64: string; isImage: boolean }> = []
+    let firstError: string | null = null
     for (const file of list) {
-      const base64 = await fileToBase64(file)
-      const isImage = /^image\//i.test(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name)
-      next.push({
-        id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: file.name || `anexo-${Date.now()}.png`,
-        mimeType: file.type || (isImage ? 'image/png' : 'application/octet-stream'),
-        base64,
-        isImage
-      })
+      const intakeError = validateFileForIntake(file, FILE_INTAKE_POLICIES.chatAttachment)
+      if (intakeError) {
+        if (!firstError) firstError = formatFileIntakeError(intakeError, t)
+        continue
+      }
+      try {
+        const base64 = await fileToBase64(file)
+        const isImage = /^image\//i.test(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name)
+        next.push({
+          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name || `anexo-${Date.now()}.png`,
+          mimeType: file.type || (isImage ? 'image/png' : 'application/octet-stream'),
+          base64,
+          isImage
+        })
+      } catch (err: any) {
+        if (!firstError) firstError = err?.message || t('Erro ao processar {name}', { name: file.name })
+      }
     }
+    if (firstError) setErrorBanner(firstError)
     if (next.length > 0) setChatAttachments((prev) => [...prev, ...next])
   }
 
   function stopChatMessage(msgId: string) {
     stoppedChatIdsRef.current.add(msgId)
-    setChatMessages((prev) =>
+    activeChatIdsRef.current.delete(msgId)
+    syncChatBusy()
+    applyChatMessages((prev) =>
       prev.map((m) => (m.id === msgId ? { ...m, streaming: false, stopped: true } : m))
     )
   }
 
   async function resumeChatMessage(msgId: string, queryText: string) {
     stoppedChatIdsRef.current.delete(msgId)
-    setChatMessages((prev) => prev.filter((m) => m.id !== msgId))
+    applyChatMessages((prev) => prev.filter((m) => m.id !== msgId))
     await handleChatAsk(undefined, queryText, true)
   }
 
   async function handleChatAsk(e?: React.FormEvent, presetQuery?: string, skipUserPush?: boolean) {
     e?.preventDefault()
+    const projectId = activeProjectIdRef.current
     const rawQ = (presetQuery ?? chatQuery).trim()
     const pendingAttachments = presetQuery ? [] : chatAttachments
-    if (!activeProject || (!rawQ && pendingAttachments.length === 0)) return
+    if (!projectId || (!rawQ && pendingAttachments.length === 0)) return
+    if (activeChatIdsRef.current.size > 0) return
     const q = rawQ || t('Analise os anexos enviados.')
     if (!presetQuery) {
       if (rawQ) addToHistory(rawQ)
       setChatQuery('')
       setChatAttachments([])
     }
-    const history = chatMessages
+    const history = chatMessagesRef.current
       .filter((m) => !m.streaming && m.text.trim())
       .slice(-10)
       .map((m) => ({ role: m.role, content: m.text }))
     const assistantId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    const userMsg = {
-      role: 'user' as const,
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
       text: rawQ || `📎 ${pendingAttachments.map((a) => a.name).join(', ')}`,
       ...(pendingAttachments.length > 0
         ? { attachments: pendingAttachments.map((a) => ({ name: a.name, isImage: a.isImage, base64: a.isImage ? a.base64 : undefined })) }
         : {})
     }
-    setChatMessages((prev) => [
+    if (activeProjectIdRef.current !== projectId) return
+    activeChatIdsRef.current.add(assistantId)
+    syncChatBusy()
+    applyChatMessages((prev) => [
       ...prev,
       ...(skipUserPush ? [] : [userMsg]),
       { id: assistantId, role: 'assistant', text: '', streaming: true, query: q }
@@ -1612,35 +1930,38 @@ export default function MomaiDocsPage() {
     try {
       if (pendingAttachments.length > 0) {
         for (const att of pendingAttachments) {
-          if (stoppedChatIdsRef.current.has(assistantId)) return
+          if (stoppedChatIdsRef.current.has(assistantId) || activeProjectIdRef.current !== projectId) return
           const srcRes = await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
             locale,
-            projectId: activeProject.id,
+            projectId,
             kind: 'file',
             fileName: att.name,
             mimeType: att.mimeType,
             contentBase64: att.base64
           })
-          if (srcRes?.data?.source) {
+          const srcParsed = unwrapApiResponse(srcRes)
+          if (activeProjectIdRef.current !== projectId) return
+          if (srcParsed.ok && srcParsed.data?.source) {
             setSources((prev) => [
-              srcRes.data.source,
-              ...prev.filter((s) => s.id !== srcRes.data.source.id)
+              srcParsed.data.source,
+              ...prev.filter((s) => s.id !== srcParsed.data.source.id)
             ])
           }
         }
       }
-      if (stoppedChatIdsRef.current.has(assistantId)) return
+      if (stoppedChatIdsRef.current.has(assistantId) || activeProjectIdRef.current !== projectId) return
       const res = await sdk.api.post(`/extensions/${EXT_ID}/sources/query`, {
-        projectId: activeProject.id,
+        projectId,
         query: q,
         answerWithCitations: true,
         history,
         locale
       })
-      if (stoppedChatIdsRef.current.has(assistantId)) return
-      const genAction = res?.data?.generatedAction
+      if (stoppedChatIdsRef.current.has(assistantId) || activeProjectIdRef.current !== projectId) return
+      const parsed = unwrapApiResponse(res)
+      const genAction = parsed.data?.generatedAction
       let chatGenMeta: { requestId: string; toolId: string; label: string; emoji: string; artifactId?: string } | undefined
-      if (genAction?.toolId && activeProject) {
+      if (genAction?.toolId) {
         const matchedTool = TOOL_CATALOG.find((x) => x.id === genAction.toolId)
         if (matchedTool) {
           const genRequestId = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -1650,12 +1971,13 @@ export default function MomaiDocsPage() {
             label: matchedTool.label,
             emoji: matchedTool.emoji
           }
+          const currentProject = activeProject
           const genPayload = {
-            projectId: activeProject.id,
+            projectId,
             toolId: matchedTool.id,
             templateId: genAction.templateId || undefined,
             instructions: String(genAction.instructions || q).trim() || undefined,
-            groundingMode: activeProject.groundingMode,
+            groundingMode: currentProject?.groundingMode,
             options: {
               voice: voiceA || undefined,
               voiceA,
@@ -1674,7 +1996,7 @@ export default function MomaiDocsPage() {
             }
           }
           void runGeneration(
-            activeProject.id,
+            projectId,
             matchedTool.id,
             matchedTool.label,
             matchedTool.emoji,
@@ -1685,22 +2007,22 @@ export default function MomaiDocsPage() {
         }
       }
       const fullText = String(
-        res?.data?.answer || res?.data?.error || t('Não consegui gerar uma resposta agora. Tente novamente.')
+        parsed.data?.answer || parsed.data?.error || parsed.error || t('Não consegui gerar uma resposta agora. Tente novamente.')
       )
-      const citations = res?.data?.citations || []
+      const citations = parsed.data?.citations || []
       const tokens = fullText.split(/(\s+)/)
       const step = Math.max(2, Math.ceil(tokens.length / 45))
       let idx = 0
       await new Promise<void>((resolve) => {
         const tick = () => {
-          if (stoppedChatIdsRef.current.has(assistantId)) {
+          if (stoppedChatIdsRef.current.has(assistantId) || activeProjectIdRef.current !== projectId) {
             resolve()
             return
           }
           idx = Math.min(tokens.length, idx + step)
           const partial = tokens.slice(0, idx).join('')
           const done = idx >= tokens.length
-          setChatMessages((prev) =>
+          applyChatMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId
                 ? {
@@ -1718,23 +2040,34 @@ export default function MomaiDocsPage() {
         }
         tick()
       })
-      if (stoppedChatIdsRef.current.has(assistantId)) return
-      const chatKey = `chat_${String(activeProject.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`
-      const nextToSave = [
-        ...chatMessages,
-        ...(skipUserPush ? [] : [{ role: userMsg.role, text: userMsg.text, ...(userMsg.attachments ? { attachments: userMsg.attachments.map((a) => ({ name: a.name, isImage: a.isImage })) } : {}) }]),
-        { id: assistantId, role: 'assistant' as const, text: fullText, citations, ...(chatGenMeta ? { generation: chatGenMeta } : {}) }
-      ].slice(-40)
+      if (stoppedChatIdsRef.current.has(assistantId) || activeProjectIdRef.current !== projectId) return
+      const chatKey = `chat_${String(projectId).replace(/[^a-zA-Z0-9_-]/g, '_')}`
+      const nextToSave = chatMessagesRef.current
+        .map((m) => ({
+          ...(m.id ? { id: m.id } : {}),
+          role: m.role,
+          text: m.text,
+          ...(m.citations?.length ? { citations: m.citations } : {}),
+          ...(m.attachments
+            ? { attachments: m.attachments.map((a) => ({ name: a.name, isImage: a.isImage })) }
+            : {}),
+          ...(m.generation ? { generation: m.generation } : {})
+        }))
+        .slice(-40)
       void sdk.storage?.set?.(chatKey, nextToSave)?.catch?.(() => { })
     } catch (err: any) {
       if (stoppedChatIdsRef.current.has(assistantId)) return
-      setChatMessages((prev) =>
+      if (activeProjectIdRef.current !== projectId) return
+      applyChatMessages((prev) =>
         prev.map((m) =>
           m.id === assistantId
             ? { ...m, text: err?.message || t('Erro ao consultar o assistente.'), streaming: false }
             : m
         )
       )
+    } finally {
+      activeChatIdsRef.current.delete(assistantId)
+      syncChatBusy()
     }
   }
 
@@ -1743,16 +2076,15 @@ export default function MomaiDocsPage() {
     setSelectedTemplate('')
     setMobilePanel('chat')
     if (activeProject && view !== 'projects' && view !== 'models') {
-      setStudioTab('generate')
       setView('workspace')
       setConfigStep('config')
       setModal('generate_config')
       return
     }
     const profile =
-      tool.category === 'Acadêmico' ? 'student' : tool.category === 'Oficial' ? 'public_servant' : 'executive'
-    await createInstantProject(t('Projeto sem título'), profile)
-    setStudioTab('generate')
+      tool.category === 'academic' ? 'student' : tool.category === 'official' ? 'public_servant' : 'executive'
+    const created = await createInstantProject(t('Projeto sem título'), profile)
+    if (!created) return
     setConfigStep('sources')
     setModal('generate_config')
   }
@@ -1765,33 +2097,21 @@ export default function MomaiDocsPage() {
     })
   }, [projects])
 
-  const filteredProjects = useMemo(() => {
-    const base =
-      projectFilter === 'all'
-        ? projects
-        : projects.filter((p) => (p.profile || 'general') === projectFilter)
-    return [...base].sort((a, b) => {
-      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
-      if (pinDiff !== 0) return pinDiff
-      if (projectSort === 'name') return String(a.name || '').localeCompare(String(b.name || ''))
-      return Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0)
-    })
-  }, [projects, projectFilter, projectSort])
-
-  const featuredTools = useMemo(() => TOOL_CATALOG.filter((x) => x.featured), [TOOL_CATALOG])
   const filteredTools = useMemo(() => {
     const q = modelSearch.trim().toLowerCase()
     return TOOL_CATALOG.filter((tool) => {
-      if (modelCategory !== 'Todos' && tool.category !== modelCategory) return false
+      if (modelCategory !== 'all' && tool.category !== modelCategory) return false
       if (!q) return true
+      const categoryLabel = TOOL_CATEGORIES.find((c) => c.id === tool.category)?.label || ''
       return (
         tool.label.toLowerCase().includes(q) ||
         tool.description.toLowerCase().includes(q) ||
         tool.category.toLowerCase().includes(q) ||
+        t(categoryLabel).toLowerCase().includes(q) ||
         tool.formats.some((f) => f.toLowerCase().includes(q))
       )
     })
-  }, [TOOL_CATALOG, modelCategory, modelSearch])
+  }, [TOOL_CATALOG, modelCategory, modelSearch, locale])
 
   const activeToolSpec = useMemo(
     () => TOOL_CATALOG.find((x) => x.id === selectedTool) || TOOL_CATALOG[0],
@@ -1811,7 +2131,26 @@ export default function MomaiDocsPage() {
   }, [templates, selectedTool, locale])
 
   const activeJobsCount = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length
-  const overlayTarget = sdk.ui?.overlayRoot?.() ?? document.body
+  const overlayTarget = resolveOverlayRoot(sdk)
+
+  const templateGridPreviews = useMemo(
+    () =>
+      toolTemplates.map((tpl) => {
+        const preview = buildTemplatePreviewPages(tpl, selectedTool, brandKit, false, locale)
+        return {
+          tpl,
+          orientation: preview.orientation,
+          svg: sanitizeSvgMarkup(preview.pages[0]?.svg || '')
+        }
+      }),
+    [toolTemplates, selectedTool, brandKit, locale]
+  )
+
+  const sanitizedPreviewSvg = useMemo(() => {
+    const svgs = activeArtifact?.previewSvgs
+    if (!Array.isArray(svgs) || svgs.length === 0) return ''
+    return sanitizeSvgMarkup(svgs[previewPageIdx] || svgs[0] || '')
+  }, [activeArtifact?.id, activeArtifact?.currentVersion, activeArtifact?.previewSvgs, previewPageIdx])
 
   if (loading) {
     return (
@@ -1834,6 +2173,7 @@ export default function MomaiDocsPage() {
   return (
     <div className="mdocs-root">
       <style>{DOCS_LAYOUT_CSS}</style>
+      <ErrorBoundary>
 
       {/* Left Studio Sidebar (shown only on top-level catalog/home views) */}
       {sidebarOpen && (view === 'projects' || view === 'models' || view === 'template_detail') && (
@@ -1937,8 +2277,11 @@ export default function MomaiDocsPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={selectedProjectIds.length === 0}
-                    onClick={() => void handleBulkDeleteProjects()}
+                    disabled={selectedProjectIds.length === 0 || confirmBusy}
+                    onClick={() => {
+                      if (selectedProjectIds.length === 0) return
+                      setConfirmDialog({ kind: 'bulk_projects', projectIds: [...selectedProjectIds] })
+                    }}
                     className="h-6 px-2 rounded-md bg-error/15 text-error text-[10px] font-semibold hover:bg-error/25 disabled:opacity-40 flex items-center gap-1"
                   >
                     <IconTrash size={11} />
@@ -2113,18 +2456,22 @@ export default function MomaiDocsPage() {
                   />
                 ) : (
                   <h1
-                    onClick={() => {
-                      if (view === 'workspace' && activeProject) {
-                        setTitleDraft(activeProject.name || '')
-                        setEditingTitle(true)
-                      }
-                    }}
-                    title={view === 'workspace' && activeProject ? t('Clique para renomear o projeto') : undefined}
-                    className={`mdocs-demo-brand-title font-extrabold truncate ${view === 'workspace' && activeProject ? 'cursor-pointer hover:text-accent transition-colors text-text' : ''
+                    className={`mdocs-demo-brand-title font-extrabold truncate ${view === 'workspace' && activeProject ? 'text-text' : ''
                       }`}
                   >
                     {view === 'workspace' && activeProject ? (
-                      activeProject.name
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTitleDraft(activeProject.name || '')
+                          setEditingTitle(true)
+                        }}
+                        title={t('Clique para renomear o projeto')}
+                        aria-label={t('Clique para renomear o projeto')}
+                        className="max-w-full truncate text-left hover:text-accent transition-colors"
+                      >
+                        {activeProject.name}
+                      </button>
                     ) : view === 'models' ? (
                       <span className="mdocs-demo-title-grad">{t('Modelos e Formatos')}</span>
                     ) : view === 'template_detail' ? (
@@ -2148,7 +2495,9 @@ export default function MomaiDocsPage() {
             {view === 'workspace' && activeProject ? (
               <>
                 <button
+                  type="button"
                   onClick={() => setModal('queue')}
+                  aria-label={t("Fila de tarefas")}
                   className="h-8 px-2.5 rounded-lg text-xs text-text-muted hover:text-text hover:bg-input/60 flex items-center gap-1.5 transition-colors"
                   title={t("Fila de tarefas")}
                 >
@@ -2159,7 +2508,9 @@ export default function MomaiDocsPage() {
             ) : (
               <>
                 <button
+                  type="button"
                   onClick={() => setModal('queue')}
+                  aria-label={t("Fila de tarefas")}
                   className="h-8 px-2.5 rounded-lg text-xs text-text-muted hover:text-text hover:bg-input/60 flex items-center gap-1.5 transition-colors"
                   title={t("Fila de tarefas")}
                 >
@@ -2180,11 +2531,54 @@ export default function MomaiDocsPage() {
         </header>
 
         {errorBanner && (
-          <div className="shrink-0 bg-error/10 border-b border-error/25 px-6 py-2 text-xs text-error flex items-center justify-between gap-3">
-            <span className="truncate">{errorBanner}</span>
-            <button onClick={() => setErrorBanner(null)} title={t("Fechar aviso")} className="shrink-0 hover:opacity-80">
-              <IconX size={14} />
-            </button>
+          <div role="alert" className="shrink-0 bg-error/10 border-b border-error/25 px-6 py-2 text-xs text-error flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className={errorBannerExpanded ? 'break-words whitespace-pre-wrap' : 'truncate'}>{errorBanner}</div>
+              {errorBanner.length > 120 && (
+                <button
+                  type="button"
+                  onClick={() => setErrorBannerExpanded((v) => !v)}
+                  aria-expanded={errorBannerExpanded}
+                  className="text-[10px] font-semibold underline hover:opacity-80"
+                >
+                  {errorBannerExpanded ? t('Ver menos') : t('Ver detalhes')}
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const text = errorBanner
+                  const copy = async () => {
+                    try {
+                      if (sdk.clipboard?.writeText) await sdk.clipboard.writeText(text)
+                      else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text)
+                    } catch {
+                      // ignore clipboard failures
+                    }
+                  }
+                  void copy()
+                }}
+                title={t('Copiar')}
+                aria-label={t('Copiar')}
+                className="hover:opacity-80"
+              >
+                <IconFileText size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorBanner(null)
+                  setErrorBannerExpanded(false)
+                }}
+                title={t("Fechar aviso")}
+                aria-label={t("Fechar aviso")}
+                className="shrink-0 hover:opacity-80"
+              >
+                <IconX size={14} />
+              </button>
+            </div>
           </div>
         )}
 
@@ -2222,16 +2616,18 @@ export default function MomaiDocsPage() {
                     <span className="text-[11px] text-text-muted hidden sm:inline">{t("Escolha um formato para iniciar um novo material")}</span>
                   </div>
                   <div className="flex items-center gap-1 flex-wrap">
-                    {['Todos', 'Oficial', 'Acadêmico', 'Slides', 'Planilhas', 'Áudio & Vídeo', 'Relatórios'].map((cat) => (
+                    {TOOL_CATEGORIES.map((cat) => (
                       <button
-                        key={cat}
-                        onClick={() => setModelCategory(cat)}
-                        className={`h-6 px-2 rounded-md text-[11px] transition-colors ${modelCategory === cat
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setModelCategory(cat.id)}
+                        aria-pressed={modelCategory === cat.id}
+                        className={`h-6 px-2 rounded-md text-[11px] transition-colors ${modelCategory === cat.id
                           ? 'bg-card border border-border text-text font-medium'
                           : 'text-text-muted hover:text-text hover:bg-card/50'
                           }`}
                       >
-                        {t(cat)}
+                        {t(cat.label)}
                       </button>
                     ))}
                   </div>
@@ -2263,16 +2659,18 @@ export default function MomaiDocsPage() {
             <div className="mdocs-container">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1 flex-wrap">
-                  {['Todos', 'Oficial', 'Acadêmico', 'Slides', 'Planilhas', 'Áudio & Vídeo', 'Relatórios'].map((cat) => (
+                  {TOOL_CATEGORIES.map((cat) => (
                     <button
-                      key={cat}
-                      onClick={() => setModelCategory(cat)}
-                      className={`h-6 px-2 rounded-md text-[11px] transition-colors ${modelCategory === cat
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setModelCategory(cat.id)}
+                      aria-pressed={modelCategory === cat.id}
+                      className={`h-6 px-2 rounded-md text-[11px] transition-colors ${modelCategory === cat.id
                         ? 'bg-card border border-border text-text font-medium'
                         : 'text-text-muted hover:text-text hover:bg-card/50'
                         }`}
                     >
-                      {t(cat)}
+                      {t(cat.label)}
                     </button>
                   ))}
                 </div>
@@ -2336,20 +2734,21 @@ export default function MomaiDocsPage() {
               </div>
 
               <div className="mdocs-templates-grid">
-                {toolTemplates.map((tpl, idx) => {
+                {templateGridPreviews.map(({ tpl, orientation, svg }, idx) => {
                   const isSel = selectedTemplate ? selectedTemplate === tpl.id : idx === 0
-                  const preview = buildTemplatePreviewPages(tpl, selectedTool, brandKit, false, locale)
                   return (
                     <button
                       key={tpl.id}
+                      type="button"
                       onClick={() => setSelectedTemplate(tpl.id)}
+                      aria-pressed={isSel}
                       className={`text-left rounded-2xl bg-card border p-5 flex flex-col items-center gap-4 transition-all ${isSel ? 'border-accent ring-1 ring-accent/30' : 'border-border hover:border-accent/50'
                         }`}
                     >
                       <div
-                        className={`w-full overflow-hidden rounded-xl border bg-bg ${preview.orientation === 'landscape' ? 'aspect-video' : 'max-w-[165px] aspect-[595/842]'
+                        className={`w-full overflow-hidden rounded-xl border bg-bg ${orientation === 'landscape' ? 'aspect-video' : 'max-w-[165px] aspect-[595/842]'
                           } ${isSel ? 'border-accent' : 'border-border'}`}
-                        dangerouslySetInnerHTML={{ __html: preview.pages[0].svg }}
+                        dangerouslySetInnerHTML={{ __html: svg }}
                       />
                       <div className="w-full flex items-center justify-between gap-2">
                         <div className="min-w-0">
@@ -2380,6 +2779,7 @@ export default function MomaiDocsPage() {
               ref={fileInputRef}
               type="file"
               multiple
+              accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.markdown"
               className="hidden"
               onChange={(e) => void handleFileDrop(e.target.files)}
             />
@@ -2481,9 +2881,10 @@ export default function MomaiDocsPage() {
                                 </div>
                                 <button
                                   type="button"
-                                  onClick={() => void handleRemoveSource(src.id)}
+                                  onClick={() => setConfirmDialog({ kind: 'source', sourceId: src.id, sourceTitle: src.title })}
                                   title={t("Remover fonte")}
-                                  className="opacity-50 group-hover:opacity-100 p-0.5 rounded text-text-muted hover:text-error shrink-0"
+                                  aria-label={t("Remover fonte")}
+                                  className="opacity-60 group-hover:opacity-100 focus-visible:opacity-100 p-0.5 rounded text-text-muted hover:text-error shrink-0"
                                 >
                                   <IconX size={10} />
                                 </button>
@@ -2515,7 +2916,7 @@ export default function MomaiDocsPage() {
                       className="h-7 px-2 rounded-lg bg-card border border-border text-[11px] font-medium text-text hover:border-accent/50 flex items-center gap-1"
                     >
                       <IconGlobe size={11} />
-                      <span>Link</span>
+                      <span>{t('Link')}</span>
                     </button>
                     <button
                       type="button"
@@ -2583,9 +2984,11 @@ export default function MomaiDocsPage() {
                             </div>
                           </div>
                           <button
-                            onClick={() => void handleRemoveSource(s.id)}
-                            className="opacity-0 group-hover:opacity-100 p-1 rounded text-text-muted hover:text-error"
+                            type="button"
+                            onClick={() => setConfirmDialog({ kind: 'source', sourceId: s.id, sourceTitle: s.title })}
+                            className="opacity-60 group-hover:opacity-100 focus-visible:opacity-100 p-1 rounded text-text-muted hover:text-error"
                             title={t("Remover fonte")}
+                            aria-label={t("Remover fonte")}
                           >
                             <IconTrash size={12} />
                           </button>
@@ -2609,7 +3012,8 @@ export default function MomaiDocsPage() {
                         </div>
                       )}
 
-                      <div
+                      <button
+                        type="button"
                         onDragOver={(e) => {
                           e.preventDefault()
                           setDragOver(true)
@@ -2621,13 +3025,13 @@ export default function MomaiDocsPage() {
                           void handleFileDrop(e.dataTransfer.files)
                         }}
                         onClick={() => fileInputRef.current?.click()}
-                        className={`rounded-xl border border-dashed p-4 text-center cursor-pointer transition-colors space-y-1 ${dragOver ? 'border-accent bg-accent/10' : 'border-border bg-card/40 hover:bg-card'
+                        className={`w-full rounded-xl border border-dashed p-4 text-center cursor-pointer transition-colors space-y-1 ${dragOver ? 'border-accent bg-accent/10' : 'border-border bg-card/40 hover:bg-card'
                           }`}
                       >
                         <IconUpload size={16} className="mx-auto text-text-muted" />
-                        <div className="text-xs font-medium text-text">{t("Adicionar arquivos")}</div>
-                        <div className="text-[10px] text-text-muted">{t("PDF, DOCX, XLSX, PPTX, TXT")}</div>
-                      </div>
+                        <span className="block text-xs font-medium text-text">{t("Adicionar arquivos")}</span>
+                        <span className="block text-[10px] text-text-muted">{t("PDF, DOCX, XLSX, PPTX, TXT")}</span>
+                      </button>
 
                       <div className="grid grid-cols-2 gap-2">
                         <button
@@ -2680,7 +3084,7 @@ export default function MomaiDocsPage() {
                           </div>
                         ) : (
                           chatMessages.map((m, idx) => (
-                            <div key={idx} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                            <div key={m.id || `msg-${idx}`} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                               <div
                                 className={`text-xs leading-relaxed ${m.role === 'user'
                                   ? 'max-w-[85%] rounded-2xl px-4 py-3 bg-accent text-bg font-medium'
@@ -2834,8 +3238,10 @@ export default function MomaiDocsPage() {
                             ].map((chip) => (
                               <button
                                 key={chip.label}
+                                type="button"
+                                disabled={chatBusy}
                                 onClick={() => void handleChatAsk(undefined, chip.label)}
-                                className={`h-7 px-2.5 rounded-lg bg-input/70 text-[11px] text-text-muted hover:text-text hover:bg-input transition-colors ${chip.extra ? 'mdocs-chat-chip-extra' : ''}`}
+                                className={`h-7 px-2.5 rounded-lg bg-input/70 text-[11px] text-text-muted hover:text-text hover:bg-input transition-colors disabled:opacity-40 ${chip.extra ? 'mdocs-chat-chip-extra' : ''}`}
                               >
                                 {chip.label}
                               </button>
@@ -2845,9 +3251,9 @@ export default function MomaiDocsPage() {
                             <button
                               type="button"
                               onClick={() => {
-                                setChatMessages([])
-                                if (activeProject) {
-                                  const chatKey = `chat_${String(activeProject.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`
+                                applyChatMessages([])
+                                if (activeProjectIdRef.current) {
+                                  const chatKey = `chat_${String(activeProjectIdRef.current).replace(/[^a-zA-Z0-9_-]/g, '_')}`
                                   void sdk.storage?.delete?.(chatKey)?.catch?.(() => { })
                                 }
                               }}
@@ -2890,6 +3296,7 @@ export default function MomaiDocsPage() {
                                     onClick={() => setChatAttachments((prev) => prev.filter((x) => x.id !== att.id))}
                                     className="text-text-muted hover:text-error shrink-0"
                                     title={t("Remover anexo")}
+                                    aria-label={t("Remover anexo")}
                                   >
                                     <IconX size={11} />
                                   </button>
@@ -2903,6 +3310,7 @@ export default function MomaiDocsPage() {
                               onClick={() => chatAttachInputRef.current?.click()}
                               className="h-8 w-8 rounded-full flex items-center justify-center shrink-0 text-text-muted hover:text-text hover:bg-input transition-colors"
                               title={t("Anexar arquivos ou imagens")}
+                              aria-label={t("Anexar arquivos ou imagens")}
                             >
                               <IconPaperclip size={15} />
                             </button>
@@ -2920,6 +3328,7 @@ export default function MomaiDocsPage() {
                               }}
                             />
                             <AutocompleteTextarea
+                              aria-label={t("Pergunte às fontes do projeto...")}
                               value={chatQuery}
                               onValueChange={setChatQuery}
                               onPaste={(e) => {
@@ -2959,9 +3368,10 @@ export default function MomaiDocsPage() {
                               return (
                                 <button
                                   type="submit"
-                                  disabled={(!chatQuery.trim() && chatAttachments.length === 0) || Boolean(busyMessage)}
+                                  disabled={(!chatQuery.trim() && chatAttachments.length === 0) || chatBusy || chatMessages.some((m) => m.streaming)}
                                   className="h-8 w-8 rounded-xl bg-accent text-bg flex items-center justify-center shrink-0 hover:opacity-90 disabled:opacity-40"
                                   title={t("Enviar")}
+                                  aria-label={t("Enviar")}
                                 >
                                   <IconSend size={14} />
                                 </button>
@@ -2969,9 +3379,9 @@ export default function MomaiDocsPage() {
                             })()}
                           </div>
                         </form>
-                        {busyMessage && (
-                          <div className="text-[10px] text-text-muted text-center">
-                            {busyMessage}
+                        {(busyMessage || (chatBusy && !chatMessages.some((m) => m.streaming))) && (
+                          <div className="text-[10px] text-text-muted text-center" role="status">
+                            {chatBusy && !chatMessages.some((m) => m.streaming) ? t('Enviando...') : busyMessage}
                           </div>
                         )}
                       </div>
@@ -3108,12 +3518,15 @@ export default function MomaiDocsPage() {
                               return (
                                 <div
                                   key={art.id}
-                                  title={art.title}
-                                  onClick={() => openArtifactItem(art)}
-                                  onContextMenu={(e) => openArtifactContextMenu(e, art)}
-                                  className={`group w-full text-left px-2.5 py-2 rounded-xl hover:bg-card/80 flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${isFresh ? 'mdocs-card-ready' : ''}`}
+                                  className={`group w-full text-left px-2.5 py-2 rounded-xl hover:bg-card/80 flex items-center justify-between gap-2.5 transition-colors ${isFresh ? 'mdocs-card-ready' : ''}`}
                                 >
-                                  <div className="flex items-center gap-3 min-w-0">
+                                  <button
+                                    type="button"
+                                    title={art.title}
+                                    onClick={() => openArtifactItem(art)}
+                                    onContextMenu={(e) => openArtifactContextMenu(e, art)}
+                                    className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+                                  >
                                     <span className="text-xl leading-none mdocs-emoji shrink-0" aria-hidden="true">
                                       {iconEmoji}
                                     </span>
@@ -3123,7 +3536,7 @@ export default function MomaiDocsPage() {
                                         {formatRelativeDate(art.updatedAt || art.createdAt, locale, t)} · v{art.currentVersion || 1} · {Object.keys(art.exportFiles || {}).join(' · ').toUpperCase() || 'DOCX'}
                                       </div>
                                     </div>
-                                  </div>
+                                  </button>
                                   <div className="flex items-center gap-1 shrink-0">
                                     {isFresh && <span className="w-2 h-2 rounded-full bg-success animate-pulse" aria-label={t("Novo")} />}
                                     <button
@@ -3278,7 +3691,16 @@ export default function MomaiDocsPage() {
                           </div>
                         </>
                       ) : (
-                        <div className="text-xs text-text-muted text-center pt-8">{t("Não foi possível carregar a prévia do vídeo.")}</div>
+                        <div className="text-xs text-text-muted text-center pt-8 space-y-2">
+                          <div>{t("Não foi possível carregar a prévia do vídeo.")}</div>
+                          <button
+                            type="button"
+                            onClick={() => setVideoRetryNonce((n) => n + 1)}
+                            className="h-7 px-3 rounded-lg border border-border bg-card text-text text-[11px] font-medium hover:border-accent/60"
+                          >
+                            {t('Tentar novamente')}
+                          </button>
+                        </div>
                       )}
                     </div>
                   ) : activeArtifact.toolId === 'podcast' && (activeArtifact.exportFiles?.mp3 || activeArtifact.exportFiles?.wav) ? (
@@ -3300,7 +3722,16 @@ export default function MomaiDocsPage() {
                         ) : audioPreviewUrl ? (
                           <audio src={audioPreviewUrl} controls preload="auto" className="w-full" />
                         ) : (
-                          <div className="text-xs text-text-muted py-3 text-center">{t('Não foi possível carregar o áudio do podcast.')}</div>
+                          <div className="text-xs text-text-muted py-3 text-center space-y-2">
+                            <div>{t('Não foi possível carregar o áudio do podcast.')}</div>
+                            <button
+                              type="button"
+                              onClick={() => setAudioRetryNonce((n) => n + 1)}
+                              className="h-7 px-3 rounded-lg border border-border bg-card text-text text-[11px] font-medium hover:border-accent/60"
+                            >
+                              {t('Tentar novamente')}
+                            </button>
+                          </div>
                         )}
                       </div>
                       {Array.isArray(activeArtifact.structuredData?.turns) && activeArtifact.structuredData.turns.length > 0 && (
@@ -3325,16 +3756,20 @@ export default function MomaiDocsPage() {
                         setPreviewZoom((z) => Math.min(3, Math.max(0.5, Number((z + delta).toFixed(2)))))
                       }}
                     >
-                      <div
-                        style={{
-                          height: `${Math.round(previewZoom * 100)}%`,
-                          minHeight: `${Math.round(previewZoom * 100)}%`
-                        }}
-                        className="m-auto flex items-center justify-center shrink-0 [&>svg]:h-full [&>svg]:w-auto [&>svg]:max-w-none [&>svg]:rounded-xl [&>svg]:shadow-glass-md"
-                        dangerouslySetInnerHTML={{
-                          __html: activeArtifact.previewSvgs[previewPageIdx] || activeArtifact.previewSvgs[0]
-                        }}
-                      />
+                      {sanitizedPreviewSvg ? (
+                        <div
+                          style={{
+                            height: `${Math.round(previewZoom * 100)}%`,
+                            minHeight: `${Math.round(previewZoom * 100)}%`
+                          }}
+                          className="m-auto flex items-center justify-center shrink-0 [&>svg]:h-full [&>svg]:w-auto [&>svg]:max-w-none [&>svg]:rounded-xl [&>svg]:shadow-glass-md"
+                          dangerouslySetInnerHTML={{ __html: sanitizedPreviewSvg }}
+                        />
+                      ) : (
+                        <div className="m-auto text-xs text-text-muted text-center px-4">
+                          {t('Prévia não disponível para este formato.')}
+                        </div>
+                      )}
                     </div>
                   ) : Array.isArray(activeArtifact.structuredData?.sheets) && activeArtifact.structuredData.sheets.length > 0 ? (
                     (() => {
@@ -3399,8 +3834,16 @@ export default function MomaiDocsPage() {
                                       return (
                                         <td
                                           key={cIdx}
+                                          tabIndex={0}
+                                          aria-selected={isSel}
                                           onClick={() => setSelectedCell({ row: 0, col: cIdx })}
-                                          className={`px-3 py-2 border-b border-r border-border whitespace-nowrap cursor-cell ${isSel ? 'ring-2 ring-inset ring-accent bg-accent/20' : ''}`}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                              e.preventDefault()
+                                              setSelectedCell({ row: 0, col: cIdx })
+                                            }
+                                          }}
+                                          className={`px-3 py-2 border-b border-r border-border whitespace-nowrap cursor-cell focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${isSel ? 'ring-2 ring-inset ring-accent bg-accent/20' : ''}`}
                                         >
                                           {headers[cIdx] ?? ''}
                                         </td>
@@ -3424,8 +3867,16 @@ export default function MomaiDocsPage() {
                                         return (
                                           <td
                                             key={cIdx}
+                                            tabIndex={0}
+                                            aria-selected={isSel}
                                             onClick={() => setSelectedCell({ row: gridRow, col: cIdx })}
-                                            className={`px-3 py-1.5 border-b border-r border-border text-text align-top cursor-cell ${isNum ? 'text-right tabular-nums' : ''} ${isSel ? 'ring-2 ring-inset ring-accent bg-accent/10' : ''}`}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault()
+                                                setSelectedCell({ row: gridRow, col: cIdx })
+                                              }
+                                            }}
+                                            className={`px-3 py-1.5 border-b border-r border-border text-text align-top cursor-cell focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${isNum ? 'text-right tabular-nums' : ''} ${isSel ? 'ring-2 ring-inset ring-accent bg-accent/10' : ''}`}
                                           >
                                             {cellVal !== undefined && cellVal !== null ? String(cellVal) : ''}
                                           </td>
@@ -3495,9 +3946,10 @@ export default function MomaiDocsPage() {
                       ))}
                     </div>
                   ) : (
-                    <pre className="p-5 rounded-xl bg-card border border-border text-xs text-text whitespace-pre-wrap overflow-x-auto">
-                      {JSON.stringify(activeArtifact.structuredData, null, 2)}
-                    </pre>
+                    <div className="p-5 rounded-xl bg-card border border-border text-xs text-text-muted text-center max-w-md space-y-2">
+                      <div className="font-medium text-text">{activeArtifact.title}</div>
+                      <div>{t('Prévia não disponível para este formato.')}</div>
+                    </div>
                   )}
 
                   {!(activeArtifact.toolId === 'video' && activeArtifact.exportFiles?.mp4) &&
@@ -3543,6 +3995,7 @@ export default function MomaiDocsPage() {
                           type="button"
                           onClick={() => setPreviewZoom(1)}
                           title={t("Redefinir zoom")}
+                          aria-label={t("Redefinir zoom")}
                           className="px-1.5 h-5 rounded text-[11px] font-medium text-text hover:bg-input tabular-nums"
                         >
                           {Math.round(previewZoom * 100)}%
@@ -3616,8 +4069,23 @@ export default function MomaiDocsPage() {
                   </div>
 
                   <button
+                    type="button"
                     onClick={() => {
-                      genAbortRef.current = true
+                      stopGenerationPoll()
+                      suppressGenerationAutoOpenRef.current = true
+                      const entries = activeGenerationsForProject(sessionStorage, activeProjectIdRef.current || '')
+                      for (const entry of entries) {
+                        cancelledGenIdsRef.current.add(entry.requestId)
+                        removeActiveGeneration(sessionStorage, entry.requestId)
+                        void sdk.api
+                          .post(`/extensions/${EXT_ID}/generate`, { cancelRequestId: entry.requestId })
+                          .catch(() => { })
+                        setGeneratingItems((prev) =>
+                          prev.map((item) =>
+                            item.id === entry.requestId ? { ...item, status: 'stopped' } : item
+                          )
+                        )
+                      }
                       setBusyMessage(null)
                       setView('workspace')
                     }}
@@ -3745,6 +4213,7 @@ export default function MomaiDocsPage() {
                   {exportTab === 'edit' && (
                     <div className="space-y-4">
                       <AutocompleteTextarea
+                        aria-label={t("Ex: Deixe o tom mais formal, resuma a conclusão em 3 pontos...")}
                         value={refineText}
                         onValueChange={setRefineText}
                         rows={4}
@@ -3757,10 +4226,11 @@ export default function MomaiDocsPage() {
                         const sizeCfg = getToolSizeConfig(activeArtifact.toolId)
                         return (
                           <div className="space-y-1.5">
-                            <label className="text-[11px] font-medium text-text-muted block">
+                            <label htmlFor="mdocs-refine-size" className="text-[11px] font-medium text-text-muted block">
                               {t(sizeCfg.label)}
                             </label>
                             <select
+                              id="mdocs-refine-size"
                               value={refineTargetSize}
                               onChange={(e) => setRefineTargetSize(e.target.value)}
                               className="w-full h-9 pl-2.5 pr-7 rounded-xl bg-input border border-border text-xs text-text focus:outline-none"
@@ -3776,6 +4246,7 @@ export default function MomaiDocsPage() {
                                 <input
                                   type="number"
                                   min={1}
+                                  aria-label={t('Qtd.')}
                                   value={refineCustomTargetSize}
                                   onChange={(e) => setRefineCustomTargetSize(e.target.value)}
                                   placeholder={t('Qtd.')}
@@ -3788,11 +4259,12 @@ export default function MomaiDocsPage() {
                         )
                       })()}
                       <button
+                        type="button"
                         onClick={() => void handleRefine()}
-                        disabled={!refineText.trim() || Boolean(busyMessage)}
+                        disabled={!refineText.trim() || refineBusy}
                         className="w-full h-9 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90 disabled:opacity-50"
                       >
-                        {busyMessage ? t('Refinando...') : t('Aplicar revisão')}
+                        {refineBusy ? t('Refinando...') : t('Aplicar revisão')}
                       </button>
                     </div>
                   )}
@@ -3835,11 +4307,16 @@ export default function MomaiDocsPage() {
       </div>
       {/* Responsive config overlay inside mdocs-root: fullscreen in windowed, centered horizontal modal when maximized */}
       {modal === 'generate_config' && (
-        <div className="mdocs-config-backdrop">
-          <div className="mdocs-config-dialog mdocs-demo-marketing">
+        <ModalShell
+          onClose={() => setModal('none')}
+          labelledBy="mdocs-config-title"
+          portalRoot={overlayTarget}
+          backdropClassName="mdocs-config-backdrop absolute inset-0"
+          dialogClassName="mdocs-config-dialog mdocs-demo-marketing"
+        >
             <div className="flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
-                <h3 className="mdocs-demo-display text-base font-extrabold truncate flex items-center gap-2">
+                <h3 id="mdocs-config-title" className="mdocs-demo-display text-base font-extrabold truncate flex items-center gap-2">
                   <span className="mdocs-emoji">{activeToolSpec.emoji}</span>
                   <span className="mdocs-demo-title-grad">
                     {configStep === 'sources' ? t('Fontes para {tool}', { tool: activeToolSpec.label }) : t('Configurar {tool}', { tool: activeToolSpec.label })}
@@ -3869,6 +4346,7 @@ export default function MomaiDocsPage() {
                 onClick={() => setModal('none')}
                 className="w-8 h-8 rounded-xl bg-input text-text-muted hover:text-text flex items-center justify-center shrink-0"
                 title={t("Fechar")}
+                aria-label={t("Fechar")}
               >
                 <IconX size={15} />
               </button>
@@ -3932,6 +4410,7 @@ export default function MomaiDocsPage() {
                       <div className="space-y-2.5">
                         <div className="flex items-center gap-2">
                           <input
+                            aria-label={t("Tema para buscar artigos e referências confiáveis...")}
                             value={discoverQuery}
                             onChange={(e) => setDiscoverQuery(e.target.value)}
                             placeholder={t("Tema para buscar artigos e referências confiáveis...")}
@@ -3939,27 +4418,11 @@ export default function MomaiDocsPage() {
                           />
                           <button
                             type="button"
-                            disabled={!discoverQuery.trim() || Boolean(busyMessage)}
-                            onClick={async () => {
-                              if (!activeProject || !discoverQuery.trim()) return
-                              setBusyMessage(t("Buscando fontes confiáveis..."))
-                              try {
-                                const res = await sdk.api.post(`/extensions/${EXT_ID}/sources/discover`, {
-                                  locale,
-                                  projectId: activeProject.id,
-                                  query: discoverQuery.trim(),
-                                  limit: 6
-                                })
-                                if (res?.ok && Array.isArray(res.data?.suggestions)) {
-                                  setSuggestions(res.data.suggestions)
-                                }
-                              } finally {
-                                setBusyMessage(null)
-                              }
-                            }}
+                            disabled={!discoverQuery.trim() || discoverBusy}
+                            onClick={() => void handleDiscoverSources()}
                             className="h-9 px-3.5 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40 shrink-0"
                           >
-                            {busyMessage ? t('Buscando...') : t('Buscar')}
+                            {discoverBusy ? t('Buscando...') : t('Buscar')}
                           </button>
                         </div>
                         {suggestions.length > 0 && (
@@ -3990,6 +4453,7 @@ export default function MomaiDocsPage() {
                     {inlineSourceMode === 'url' && (
                       <div className="flex items-center gap-2">
                         <input
+                          aria-label={t("https://... ou link do YouTube")}
                           value={inlineSourceUrl}
                           onChange={(e) => setInlineSourceUrl(e.target.value)}
                           placeholder={t("https://... ou link do YouTube")}
@@ -3997,24 +4461,14 @@ export default function MomaiDocsPage() {
                         />
                         <button
                           type="button"
-                          disabled={!inlineSourceUrl.trim()}
+                          disabled={!inlineSourceUrl.trim() || inlineSourceBusy}
                           onClick={async () => {
                             const val = inlineSourceUrl.trim()
-                            if (!val || !activeProject) return
-                            setInlineSourceUrl('')
-                            setInlineSourceMode('none')
-                            await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
-                              locale,
-                              projectId: activeProject.id,
-                              kind: 'url',
-                              url: val
-                            }).then((r: any) => {
-                              if (r?.data?.source) {
-                                setSources((prev) => [r.data.source, ...prev.filter((s) => s.id !== r.data.source.id)])
-                                if (r.data.project) applyUpdatedProject(r.data.project)
-                                else void maybeAutoTitleProject(r.data.source.title || val, activeProject.id)
-                              }
-                            })
+                            const ok = await addInlineSource('url', val)
+                            if (ok) {
+                              setInlineSourceUrl('')
+                              setInlineSourceMode('none')
+                            }
                           }}
                           className="h-9 px-3.5 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40"
                         >
@@ -4026,6 +4480,7 @@ export default function MomaiDocsPage() {
                     {inlineSourceMode === 'text' && (
                       <div className="space-y-2">
                         <textarea
+                          aria-label={t("Cole aqui notas, trechos ou informações de referência...")}
                           value={inlineSourceText}
                           onChange={(e) => setInlineSourceText(e.target.value)}
                           rows={3}
@@ -4035,25 +4490,14 @@ export default function MomaiDocsPage() {
                         <div className="flex justify-end">
                           <button
                             type="button"
-                            disabled={!inlineSourceText.trim()}
+                            disabled={!inlineSourceText.trim() || inlineSourceBusy}
                             onClick={async () => {
                               const val = inlineSourceText.trim()
-                              if (!val || !activeProject) return
-                              setInlineSourceText('')
-                              setInlineSourceMode('none')
-                              await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
-                                locale,
-                                projectId: activeProject.id,
-                                kind: 'text',
-                                title: t('Nota {time}', { time: new Date().toLocaleTimeString(locale) }),
-                                text: val
-                              }).then((r: any) => {
-                                if (r?.data?.source) {
-                                  setSources((prev) => [r.data.source, ...prev.filter((s) => s.id !== r.data.source.id)])
-                                  if (r.data.project) applyUpdatedProject(r.data.project)
-                                  else void maybeAutoTitleProject(r.data.source.title || val, activeProject.id)
-                                }
-                              })
+                              const ok = await addInlineSource('text', val)
+                              if (ok) {
+                                setInlineSourceText('')
+                                setInlineSourceMode('none')
+                              }
                             }}
                             className="h-8 px-3.5 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40"
                           >
@@ -4085,8 +4529,9 @@ export default function MomaiDocsPage() {
                             ) : (
                               <button
                                 type="button"
-                                onClick={() => void handleRemoveSource(src.id)}
+                                onClick={() => setConfirmDialog({ kind: 'source', sourceId: src.id, sourceTitle: src.title })}
                                 title={t("Remover fonte")}
+                                aria-label={t("Remover fonte")}
                                 className="text-text-muted hover:text-error shrink-0"
                               >
                                 <IconTrash size={12} />
@@ -4124,8 +4569,9 @@ export default function MomaiDocsPage() {
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
                   <div className="md:col-span-7 space-y-3.5">
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-medium text-text-muted block">{t("Instruções (opcional)")}</label>
+                      <label htmlFor="mdocs-gen-instructions" className="text-[11px] font-medium text-text-muted block">{t("Instruções (opcional)")}</label>
                       <AutocompleteTextarea
+                        id="mdocs-gen-instructions"
                         autoFocus
                         value={instructions}
                         onValueChange={setInstructions}
@@ -4156,10 +4602,19 @@ export default function MomaiDocsPage() {
                               if (files.length === 0) return
                               const added: Array<{ id: string; name: string; base64: string }> = []
                               for (const f of files) {
-                                const b64 = await fileToBase64(f)
-                                added.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name: f.name, base64: b64 })
+                                const intakeError = validateFileForIntake(f, FILE_INTAKE_POLICIES.documentImage)
+                                if (intakeError) {
+                                  setErrorBanner(formatFileIntakeError(intakeError, t))
+                                  continue
+                                }
+                                try {
+                                  const b64 = await fileToBase64(f)
+                                  added.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name: f.name, base64: b64 })
+                                } catch (err: any) {
+                                  setErrorBanner(err?.message || t('Falha ao ler arquivo'))
+                                }
                               }
-                              setDocAttachments((prev) => [...prev, ...added])
+                              if (added.length > 0) setDocAttachments((prev) => [...prev, ...added])
                               e.target.value = ''
                             }}
                           />
@@ -4178,6 +4633,7 @@ export default function MomaiDocsPage() {
                                   onClick={() => setDocAttachments((prev) => prev.filter((x) => x.id !== att.id))}
                                   className="text-text-muted hover:text-error shrink-0"
                                   title={t("Remover anexo")}
+                                  aria-label={t("Remover anexo")}
                                 >
                                   <IconX size={11} />
                                 </button>
@@ -4192,8 +4648,9 @@ export default function MomaiDocsPage() {
                   <div className="md:col-span-5 space-y-3">
                     <div className="grid grid-cols-2 gap-2.5">
                       <div className="space-y-1">
-                        <label className="text-[11px] font-medium text-text-muted block">{t("Modelo de IA")}</label>
+                        <label htmlFor="mdocs-gen-llm" className="text-[11px] font-medium text-text-muted block">{t("Modelo de IA")}</label>
                         <select
+                          id="mdocs-gen-llm"
                           value={selectedLlmModel}
                           onChange={(e) => setSelectedLlmModel(e.target.value)}
                           className="w-full h-9 pl-2.5 pr-6 rounded-xl bg-input border border-border text-xs text-text truncate focus:outline-none"
@@ -4215,8 +4672,9 @@ export default function MomaiDocsPage() {
                         const sizeCfg = getToolSizeConfig(selectedTool)
                         return (
                           <div className="space-y-1">
-                            <label className="text-[11px] font-medium text-text-muted block">{t(sizeCfg.label)}</label>
+                            <label htmlFor="mdocs-gen-size" className="text-[11px] font-medium text-text-muted block">{t(sizeCfg.label)}</label>
                             <select
+                              id="mdocs-gen-size"
                               value={targetSize}
                               onChange={(e) => setTargetSize(e.target.value)}
                               className="w-full h-9 pl-2.5 pr-7 rounded-xl bg-input border border-border text-xs text-text focus:outline-none"
@@ -4232,6 +4690,7 @@ export default function MomaiDocsPage() {
                                 <input
                                   type="number"
                                   min={1}
+                                  aria-label={t('Qtd.')}
                                   value={customTargetSize}
                                   onChange={(e) => setCustomTargetSize(e.target.value)}
                                   placeholder={t('Qtd.')}
@@ -4249,8 +4708,9 @@ export default function MomaiDocsPage() {
                       <div className="space-y-2.5">
                         <div className={speakerCount === 2 ? 'grid grid-cols-2 gap-2.5' : 'grid grid-cols-3 gap-2.5'}>
                           <div className="space-y-1">
-                            <label className="text-[11px] font-medium text-text-muted block">{t("Interlocutores")}</label>
+                            <label htmlFor="mdocs-gen-speakers" className="text-[11px] font-medium text-text-muted block">{t("Interlocutores")}</label>
                             <select
+                              id="mdocs-gen-speakers"
                               value={String(speakerCount)}
                               onChange={(e) => setSpeakerCount(e.target.value === '2' ? 2 : 1)}
                               title={t("Quantidade de interlocutores")}
@@ -4263,8 +4723,9 @@ export default function MomaiDocsPage() {
 
                           {speakerCount === 1 && (
                             <div className="space-y-1">
-                              <label className="text-[11px] font-medium text-text-muted block">{t("Voz")}</label>
+                              <label htmlFor="mdocs-gen-voice-a" className="text-[11px] font-medium text-text-muted block">{t("Voz")}</label>
                               <select
+                                id="mdocs-gen-voice-a"
                                 value={voiceA}
                                 onChange={(e) => setVoiceA(e.target.value)}
                                 title={t("Voz da narração")}
@@ -4279,8 +4740,9 @@ export default function MomaiDocsPage() {
                           )}
 
                           <div className="space-y-1">
-                            <label className="text-[11px] font-medium text-text-muted block">{t("Legendas")}</label>
+                            <label htmlFor="mdocs-gen-subtitles" className="text-[11px] font-medium text-text-muted block">{t("Legendas")}</label>
                             <select
+                              id="mdocs-gen-subtitles"
                               value={includeSubtitles ? 'on' : 'off'}
                               onChange={(e) => setIncludeSubtitles(e.target.value === 'on')}
                               title={t("Opções de legendas")}
@@ -4295,8 +4757,9 @@ export default function MomaiDocsPage() {
                         {speakerCount === 2 && (
                           <div className="grid grid-cols-2 gap-2.5">
                             <div className="space-y-1">
-                              <label className="text-[11px] font-medium text-text-muted block">{t("Voz 1")}</label>
+                              <label htmlFor="mdocs-gen-voice-1" className="text-[11px] font-medium text-text-muted block">{t("Voz 1")}</label>
                               <select
+                                id="mdocs-gen-voice-1"
                                 value={voiceA}
                                 onChange={(e) => setVoiceA(e.target.value)}
                                 title={t("Voz 1")}
@@ -4309,8 +4772,9 @@ export default function MomaiDocsPage() {
                               </select>
                             </div>
                             <div className="space-y-1">
-                              <label className="text-[11px] font-medium text-text-muted block">{t("Voz 2")}</label>
+                              <label htmlFor="mdocs-gen-voice-2" className="text-[11px] font-medium text-text-muted block">{t("Voz 2")}</label>
                               <select
+                                id="mdocs-gen-voice-2"
                                 value={voiceB}
                                 onChange={(e) => setVoiceB(e.target.value)}
                                 title={t("Voz 2")}
@@ -4368,6 +4832,7 @@ export default function MomaiDocsPage() {
                             <div className="px-3 pb-3 pt-1 space-y-2">
                               <div className="flex items-center gap-1.5">
                                 <input
+                                  aria-label={t("Buscar brasão ou logo (ex.: Brasão de Curitiba)")}
                                   value={logoSearchQuery}
                                   onChange={(e) => setLogoSearchQuery(e.target.value)}
                                   onKeyDown={(e) => {
@@ -4519,6 +4984,7 @@ export default function MomaiDocsPage() {
                                 )}
                               </div>
                               <input
+                                aria-label={t("Texto do cabeçalho (opcional)")}
                                 value={brandHeaderText}
                                 onChange={(e) => setBrandHeaderText(e.target.value)}
                                 placeholder={t("Texto do cabeçalho (opcional)")}
@@ -4565,6 +5031,7 @@ export default function MomaiDocsPage() {
                                 )}
                               </div>
                               <input
+                                aria-label={t("Texto do rodapé (opcional)")}
                                 value={brandFooterText}
                                 onChange={(e) => setBrandFooterText(e.target.value)}
                                 placeholder={t("Texto do rodapé (opcional)")}
@@ -4620,25 +5087,30 @@ export default function MomaiDocsPage() {
                 </div>
               </div>
             )}
-          </div>
-        </div>
+        </ModalShell>
       )}
       {/* Other overlays portaled to sdk.ui.overlayRoot() */}
-      {modal !== 'none' && modal !== 'generate_config' &&
-        createPortal(
-          <div className="absolute inset-0 z-50 pointer-events-auto flex items-center justify-center bg-bg/75 p-4">
-            <div className="w-full max-w-md rounded-2xl bg-card border border-border p-5 space-y-4 shadow-glass-md max-h-[85vh] overflow-y-auto">
+      {modal !== 'none' && modal !== 'generate_config' && (
+        <ModalShell
+          onClose={() => setModal('none')}
+          labelledBy="mdocs-generic-modal-title"
+          portalRoot={overlayTarget}
+        >
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-text">
+                <h3 id="mdocs-generic-modal-title" className="text-sm font-semibold text-text">
                   {modal === 'new_project' && t('Novo projeto')}
                   {modal === 'rename_project' && t('Editar título do projeto')}
                   {modal === 'discover' && t('Descobrir fontes confiáveis')}
                   {modal === 'add_link' && (addLinkKind === 'text' ? t('Colar texto como fonte') : t('Adicionar URL ou YouTube'))}
                   {modal === 'queue' && t('Fila de tarefas')}
-                  {modal === 'credits' && t('Licenças e créditos')}
-                  {modal === 'diagnostics' && t('Diagnóstico do ambiente')}
                 </h3>
-                <button onClick={() => setModal('none')} className="text-text-muted hover:text-text">
+                <button
+                  type="button"
+                  onClick={() => setModal('none')}
+                  className="text-text-muted hover:text-text"
+                  title={t('Fechar')}
+                  aria-label={t('Fechar')}
+                >
                   <IconX size={15} />
                 </button>
               </div>
@@ -4650,14 +5122,17 @@ export default function MomaiDocsPage() {
                     const next = renameProjectTarget.name.trim()
                     if (!next) return
                     const targetId = renameProjectTarget.id
-                    setModal('none')
-                    setRenameProjectTarget(null)
-                    await saveProjectTitle(targetId, next)
+                    const ok = await saveProjectTitle(targetId, next)
+                    if (ok) {
+                      setModal('none')
+                      setRenameProjectTarget(null)
+                    }
                   }}
                   className="space-y-3"
                 >
                   <input
                     autoFocus
+                    aria-label={t("Novo título do projeto")}
                     value={renameProjectTarget.name}
                     onChange={(e) => setRenameProjectTarget((prev) => (prev ? { ...prev, name: e.target.value } : null))}
                     placeholder={t("Novo título do projeto")}
@@ -4676,6 +5151,8 @@ export default function MomaiDocsPage() {
               {modal === 'new_project' && (
                 <form onSubmit={handleCreateProject} className="space-y-3">
                   <input
+                    autoFocus
+                    aria-label={t("Nome do projeto (ex: Ofício prefeitura)")}
                     value={newProjName}
                     onChange={(e) => setNewProjName(e.target.value)}
                     placeholder={t("Nome do projeto (ex: Ofício prefeitura)")}
@@ -4683,6 +5160,7 @@ export default function MomaiDocsPage() {
                     required
                   />
                   <select
+                    aria-label={t("Perfil do projeto")}
                     value={newProjProfile}
                     onChange={(e) => setNewProjProfile(e.target.value)}
                     className="w-full h-9 px-3 rounded-xl bg-input border border-border text-xs text-text"
@@ -4707,6 +5185,8 @@ export default function MomaiDocsPage() {
                 <form onSubmit={handleAddLinkSubmit} className="space-y-3">
                   {addLinkKind === 'text' ? (
                     <AutocompleteTextarea
+                      autoFocus
+                      aria-label={t("Colar texto como fonte")}
                       value={addLinkValue}
                       onValueChange={setAddLinkValue}
                       rows={5}
@@ -4718,6 +5198,8 @@ export default function MomaiDocsPage() {
                     />
                   ) : (
                     <input
+                      autoFocus
+                      aria-label={t("Adicionar URL ou YouTube")}
                       value={addLinkValue}
                       onChange={(e) => setAddLinkValue(e.target.value)}
                       placeholder={t("https://...")}
@@ -4727,7 +5209,8 @@ export default function MomaiDocsPage() {
                   )}
                   <button
                     type="submit"
-                    className="w-full h-9 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90"
+                    disabled={addLinkBusy}
+                    className="w-full h-9 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90 disabled:opacity-50"
                   >
                     {t("Adicionar fonte")}
                   </button>
@@ -4736,13 +5219,15 @@ export default function MomaiDocsPage() {
 
               {modal === 'discover' && (
                 <form
-                  onSubmit={(e) => {
-                    setModal('none')
-                    void handleDiscoverSources(e)
+                  onSubmit={async (e) => {
+                    const ok = await handleDiscoverSources(e)
+                    if (ok) setModal('none')
                   }}
                   className="space-y-3"
                 >
                   <input
+                    autoFocus
+                    aria-label={t("Tema para buscar artigos e referências...")}
                     value={discoverQuery}
                     onChange={(e) => setDiscoverQuery(e.target.value)}
                     placeholder={t("Tema para buscar artigos e referências...")}
@@ -4751,7 +5236,8 @@ export default function MomaiDocsPage() {
                   />
                   <button
                     type="submit"
-                    className="w-full h-9 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90"
+                    disabled={discoverBusy}
+                    className="w-full h-9 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90 disabled:opacity-50"
                   >
                     {t("Buscar sugestões")}
                   </button>
@@ -4776,6 +5262,7 @@ export default function MomaiDocsPage() {
                         </div>
                         {(j.status === 'queued' || j.status === 'running') && (
                           <button
+                            type="button"
                             onClick={() => void sdk.jobs?.cancel?.(j.jobId)}
                             className="px-2.5 py-1 rounded-lg border border-border text-error text-[11px] shrink-0"
                           >
@@ -4787,38 +5274,8 @@ export default function MomaiDocsPage() {
                   )}
                 </div>
               )}
-
-              {modal === 'credits' && (
-                <div className="space-y-2 text-xs text-text">
-                  <p className="text-text-muted">
-                    {t("Todos os templates, fontes tipográficas e ícones permitem uso comercial:")}
-                  </p>
-                  <ul className="list-disc pl-4 space-y-1 text-text-muted">
-                    <li>{t("Fontes: Inter, Liberation Serif/Sans, Merriweather, JetBrains Mono (SIL OFL 1.1)")}</li>
-                    <li>{t("Ícones: SVG internos inspirados em Lucide (ISC)")}</li>
-                    <li>{t("Templates MomAI Docs: MIT (referência estrutural abnTeX2 LPPL 1.3c na ABNT)")}</li>
-                    <li>{t("Bibliotecas: docx, pdf-lib, pptxgenjs, fflate, unpdf, zod (MIT)")}</li>
-                  </ul>
-                </div>
-              )}
-
-              {modal === 'diagnostics' && (
-                <div className="space-y-3 text-xs">
-                  <pre className="p-3 rounded-xl bg-input border border-border overflow-x-auto text-[11px] text-text">
-                    {JSON.stringify(diagnostics, null, 2)}
-                  </pre>
-                  <button
-                    onClick={() => void sdk.clipboard?.writeText?.(JSON.stringify(diagnostics, null, 2))}
-                    className="w-full h-9 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90"
-                  >
-                    {t("Copiar diagnóstico")}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>,
-          overlayTarget
-        )}
+        </ModalShell>
+      )}
 
       {artifactContextMenu && (
         <ContextMenu
@@ -4857,34 +5314,48 @@ export default function MomaiDocsPage() {
               id: 'delete',
               label: t('Excluir'),
               danger: true,
-              onClick: () => void handleDeleteArtifact(artifactContextMenu.artifact)
+              onClick: () => {
+                setConfirmDialog({
+                  kind: 'artifact',
+                  artifact: {
+                    id: artifactContextMenu.artifact.id,
+                    title: artifactContextMenu.artifact.title
+                  }
+                })
+                setArtifactContextMenu(null)
+              }
             }
           ]}
         />
       )}
 
       {renameArtifactTarget && (
-        <div
-          className="absolute inset-0 z-50 pointer-events-auto bg-bg/75 flex items-center justify-center p-4"
-          onClick={() => setRenameArtifactTarget(null)}
+        <ModalShell
+          onClose={() => {
+            if (!renameArtifactBusy) setRenameArtifactTarget(null)
+          }}
+          labelledBy="mdocs-rename-artifact-title"
+          portalRoot={overlayTarget}
+          dialogClassName="w-full max-w-sm rounded-2xl bg-card border border-border p-5 space-y-4 shadow-glass-md max-h-[85vh] overflow-y-auto"
         >
-          <div
-            className="w-full max-w-sm rounded-2xl bg-card border border-border p-5 space-y-4 shadow-glass-md"
-            onClick={(e) => e.stopPropagation()}
-          >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-text">{t("Renomear arquivo")}</h3>
+              <h3 id="mdocs-rename-artifact-title" className="text-sm font-semibold text-text">{t("Renomear arquivo")}</h3>
               <button
                 type="button"
                 onClick={() => setRenameArtifactTarget(null)}
-                className="text-text-muted hover:text-text"
+                disabled={renameArtifactBusy}
+                className="text-text-muted hover:text-text disabled:opacity-40"
+                title={t('Fechar')}
+                aria-label={t('Fechar')}
               >
                 <IconX size={15} />
               </button>
             </div>
             <input
               autoFocus
+              aria-label={t("Novo título...")}
               value={renameArtifactTarget.title}
+              disabled={renameArtifactBusy}
               onChange={(e) =>
                 setRenameArtifactTarget((prev) => (prev ? { ...prev, title: e.target.value } : null))
               }
@@ -4897,21 +5368,22 @@ export default function MomaiDocsPage() {
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
+                disabled={renameArtifactBusy}
                 onClick={() => setRenameArtifactTarget(null)}
-                className="h-8 px-3 rounded-xl bg-input text-xs font-medium text-text hover:opacity-80"
+                className="h-8 px-3 rounded-xl bg-input text-xs font-medium text-text hover:opacity-80 disabled:opacity-50"
               >
                 {t("Cancelar")}
               </button>
               <button
                 type="button"
+                disabled={renameArtifactBusy}
                 onClick={() => void handleConfirmRenameArtifact()}
-                className="h-8 px-3.5 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90"
+                className="h-8 px-3.5 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90 disabled:opacity-50"
               >
                 {t("Salvar")}
               </button>
             </div>
-          </div>
-        </div>
+        </ModalShell>
       )}
 
       {projectContextMenu && (
@@ -4945,30 +5417,97 @@ export default function MomaiDocsPage() {
               label: t('Excluir'),
               danger: true,
               onClick: () => {
-                void handleDeleteProject(projectContextMenu.project.id)
+                setConfirmDialog({
+                  kind: 'project',
+                  projectId: projectContextMenu.project.id,
+                  projectName: projectContextMenu.project.name
+                })
+                setProjectContextMenu(null)
               }
             }
           ]}
         />
       )}
-      {brandModalMode !== 'closed' &&
-        createPortal(
-          <BrandKitModal
-            open
-            letterheadFile={letterheadFile}
-            analysis={letterheadAnalysis}
-            extracting={brandExtracting}
-            selectOnSave={brandModalMode === 'select_style'}
-            onClose={() => setBrandModalMode('closed')}
-            onUploadFile={handleExtractBrandFromFile}
-            onClearLetterheadFile={() => {
-              setLetterheadFile(null)
-              setLetterheadAnalysis(null)
-            }}
-            onConfirm={handleConfirmBrandDocument}
-          />,
-          sdk.ui.overlayRoot?.() || document.body
-        )}
+      {brandModalMode !== 'closed' && (
+        <BrandKitModal
+          open
+          letterheadFile={letterheadFile}
+          analysis={letterheadAnalysis}
+          extracting={brandExtracting}
+          selectOnSave={brandModalMode === 'select_style'}
+          onClose={() => setBrandModalMode('closed')}
+          onUploadFile={handleExtractBrandFromFile}
+          onClearLetterheadFile={() => {
+            setLetterheadFile(null)
+            setLetterheadAnalysis(null)
+          }}
+          onConfirm={handleConfirmBrandDocument}
+        />
+      )}
+
+      {confirmDialog && (
+        <ModalShell
+          onClose={() => {
+            if (!confirmBusy) setConfirmDialog(null)
+          }}
+          labelledBy="mdocs-confirm-title"
+          portalRoot={overlayTarget}
+        >
+          <h3 id="mdocs-confirm-title" className="text-sm font-semibold text-text">
+            {confirmDialog.kind === 'project' && t('Excluir projeto')}
+            {confirmDialog.kind === 'bulk_projects' && t('Excluir ({count})', { count: confirmDialog.projectIds?.length || 0 })}
+            {confirmDialog.kind === 'artifact' && t('Excluir arquivo')}
+            {confirmDialog.kind === 'source' && t('Remover fonte')}
+          </h3>
+          <p className="text-xs text-text-muted break-words">
+            {confirmDialog.kind === 'project' && confirmDialog.projectName
+              ? confirmDialog.projectName
+              : confirmDialog.kind === 'artifact'
+                ? confirmDialog.artifact?.title || ''
+                : confirmDialog.kind === 'source'
+                  ? confirmDialog.sourceTitle || ''
+                  : ''}
+          </p>
+          <p className="text-xs text-text-muted">{t('Esta ação não pode ser desfeita.')}</p>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={confirmBusy}
+              onClick={() => setConfirmDialog(null)}
+              className="h-9 px-3.5 rounded-xl bg-input text-xs font-medium text-text hover:opacity-80 disabled:opacity-50"
+            >
+              {t('Cancelar')}
+            </button>
+            <button
+              type="button"
+              disabled={confirmBusy}
+              onClick={async () => {
+                if (!confirmDialog || confirmBusy) return
+                setConfirmBusy(true)
+                try {
+                  let ok = false
+                  if (confirmDialog.kind === 'project' && confirmDialog.projectId) {
+                    ok = await performDeleteProject(confirmDialog.projectId)
+                  } else if (confirmDialog.kind === 'bulk_projects') {
+                    ok = await performBulkDeleteProjects(confirmDialog.projectIds || [])
+                  } else if (confirmDialog.kind === 'artifact' && confirmDialog.artifact) {
+                    ok = await handleDeleteArtifact(confirmDialog.artifact)
+                  } else if (confirmDialog.kind === 'source' && confirmDialog.sourceId) {
+                    ok = await performRemoveSource(confirmDialog.sourceId)
+                  }
+                  if (ok) setConfirmDialog(null)
+                } finally {
+                  setConfirmBusy(false)
+                }
+              }}
+              className="h-9 px-4 rounded-xl bg-error text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+            >
+              {confirmBusy ? t('Excluindo...') : t('Excluir')}
+            </button>
+          </div>
+        </ModalShell>
+      )}
+      </ErrorBoundary>
     </div>
   )
 }

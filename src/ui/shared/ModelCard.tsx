@@ -10,7 +10,7 @@ interface ModelCardProps {
   titleClassName?: string
 }
 
-export function ModelCard({
+export const ModelCard = React.memo(function ModelCard({
   tool,
   onClick,
   className = 'mdocs-model-card text-left p-4 flex flex-col justify-between gap-3',
@@ -24,7 +24,7 @@ export function ModelCard({
       title={`${tool.label}: ${tool.description}`}
       className={className}
     >
-      <img src={getModelCardBackground(tool.id)} alt="" className="mdocs-model-card-bg" />
+      <img src={getModelCardBackground(tool.id)} alt="" loading="lazy" decoding="async" className="mdocs-model-card-bg" />
       <div className="mdocs-model-card-scrim" />
       <div className="relative z-10 flex items-center justify-between gap-2 w-full">
         <div className={emojiClassName}>{tool.emoji}</div>
@@ -40,4 +40,4 @@ export function ModelCard({
       </div>
     </button>
   )
-}
+})

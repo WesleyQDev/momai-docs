@@ -1,20 +1,33 @@
 import React, { useEffect, useState } from 'react'
 import sdk from 'momai:sdk'
 import { useDocsI18n } from './ui/i18n'
+import { unwrapApiResponse } from './ui/shared/api-response'
 
 export default function DocsStudioWidget() {
   const { t } = useDocsI18n()
   const [projects, setProjects] = useState<any[]>([])
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
 
   useEffect(() => {
+    let cancelled = false
     void sdk.api
       .get('/extensions/momai-docs/projects')
       .then((res: any) => {
-        if (res?.ok && Array.isArray(res.data?.projects)) {
-          setProjects(res.data.projects.slice(0, 3))
+        if (cancelled) return
+        const parsed = unwrapApiResponse(res)
+        if (parsed.ok && Array.isArray(parsed.data?.projects)) {
+          setProjects(parsed.data.projects.slice(0, 3))
+          setStatus('ready')
+        } else {
+          setStatus('error')
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) setStatus('error')
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   return (
@@ -25,8 +38,12 @@ export default function DocsStudioWidget() {
           {t('{count} projetos', { count: projects.length })}
         </span>
       </div>
-      <div className="space-y-1.5 my-1">
-        {projects.length === 0 ? (
+      <div className="space-y-1.5 my-1" role={status === 'error' ? 'alert' : undefined}>
+        {status === 'loading' ? (
+          <div className="text-[11px] text-text-muted">{t('Carregando projeto...')}</div>
+        ) : status === 'error' ? (
+          <div className="text-[11px] text-error">{t('Falha ao carregar projetos.')}</div>
+        ) : projects.length === 0 ? (
           <div className="text-[11px] text-text-muted">{t('Nenhum projeto recente')}</div>
         ) : (
           projects.map((p) => (

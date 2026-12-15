@@ -1,11 +1,34 @@
 import { normalizeLocale, type DocsLocale } from '../../core/i18n.ts'
 import { translateCore } from '../../core/translate.ts'
 
+export type ToolCategoryId =
+  | 'official'
+  | 'academic'
+  | 'slides'
+  | 'spreadsheets'
+  | 'audio_video'
+  | 'reports'
+
+export interface ToolCategoryOption {
+  id: ToolCategoryId | 'all'
+  label: string
+}
+
+export const TOOL_CATEGORIES: ToolCategoryOption[] = [
+  { id: 'all', label: 'Todos' },
+  { id: 'official', label: 'Oficial' },
+  { id: 'academic', label: 'Acadêmico' },
+  { id: 'slides', label: 'Slides' },
+  { id: 'spreadsheets', label: 'Planilhas' },
+  { id: 'audio_video', label: 'Áudio & Vídeo' },
+  { id: 'reports', label: 'Relatórios' }
+]
+
 export interface ToolSpec {
   id: string
   emoji: string
   label: string
-  category: 'Oficial' | 'Acadêmico' | 'Slides' | 'Planilhas' | 'Áudio & Vídeo' | 'Relatórios'
+  category: ToolCategoryId
   description: string
   specLine: string
   formats: string[]
@@ -19,7 +42,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'oficio',
     emoji: '🏛️',
     label: 'Ofícios e Cartas',
-    category: 'Oficial',
+    category: 'official',
     description: 'Redação oficial com numeração, endereçamento e fecho formal.',
     specLine: 'Manual de Redação Oficial · margens 3 / 2 / 3 / 2 cm',
     formats: ['docx', 'pdf'],
@@ -31,7 +54,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'abnt',
     emoji: '🎓',
     label: 'Trabalho ABNT',
-    category: 'Acadêmico',
+    category: 'academic',
     description: 'Capa, folha de rosto, sumário, citações e referências NBR 14724.',
     specLine: 'ABNT NBR 14724 · margens 3 / 2 / 3 / 2 cm · fonte 12pt',
     formats: ['docx', 'pdf'],
@@ -43,7 +66,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'video',
     emoji: '🎬',
     label: 'Vídeo Explicativo',
-    category: 'Áudio & Vídeo',
+    category: 'audio_video',
     description: 'Cenas narradas com slides sincronizados, legendas e exportação MP4.',
     specLine: 'Vídeo 1080p · narração e legendas embutidas',
     formats: ['mp4', 'mp3', 'srt'],
@@ -55,7 +78,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'apostila',
     emoji: '📖',
     label: 'Apostilas',
-    category: 'Acadêmico',
+    category: 'academic',
     description: 'Material didático estruturado com módulos, quadros e exercícios.',
     specLine: 'Estrutura modular · caixas de destaque e gabarito',
     formats: ['docx', 'pdf'],
@@ -67,7 +90,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'podcast',
     emoji: '🎙️',
     label: 'Podcast',
-    category: 'Áudio & Vídeo',
+    category: 'audio_video',
     description: 'Roteiro em diálogo com duas vozes neurais locais e legenda SRT.',
     specLine: 'Áudio estéreo + transcrição sincronizada',
     formats: ['mp3', 'wav', 'srt', 'md'],
@@ -79,7 +102,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'xlsx',
     emoji: '📈',
     label: 'Planilha',
-    category: 'Planilhas',
+    category: 'spreadsheets',
     description: 'Tabelas estruturadas com fórmulas reais, totais e múltiplas abas.',
     specLine: 'Fórmulas nativas Excel · formatação tabular',
     formats: ['xlsx'],
@@ -91,7 +114,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'report',
     emoji: '📑',
     label: 'Relatório Executivo',
-    category: 'Relatórios',
+    category: 'reports',
     description: 'Sumário executivo, métricas, achados rastreados e próximos passos.',
     specLine: 'Layout executivo · tabelas e citações por fonte',
     formats: ['docx', 'pdf'],
@@ -102,7 +125,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'mindmap',
     emoji: '🧠',
     label: 'Mapa Mental',
-    category: 'Acadêmico',
+    category: 'academic',
     description: 'Diagrama orgânico para estudo, síntese e conexões entre conceitos.',
     specLine: 'PNG, JPG e SVG vetorial',
     formats: ['png', 'jpg', 'svg'],
@@ -113,7 +136,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'pptx',
     emoji: '📊',
     label: 'Slides',
-    category: 'Slides',
+    category: 'slides',
     description: 'Deck 16:9 com capa, agenda, dados visuais e notas do apresentador.',
     specLine: 'Widescreen 16:9 · hierarquia visual automática',
     formats: ['pptx', 'pdf'],
@@ -124,7 +147,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'flashcards',
     emoji: '🎯',
     label: 'Quiz',
-    category: 'Acadêmico',
+    category: 'academic',
     description: 'Quiz interativo com gabarito comentado, nota final e exportação CSV/Anki.',
     specLine: 'Quiz x/x interativo · exporta CSV e Anki',
     formats: ['csv', 'anki'],
@@ -135,7 +158,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'contract',
     emoji: '⚖️',
     label: 'Contrato',
-    category: 'Oficial',
+    category: 'official',
     description: 'Cláusulas numeradas organizadas por objeto, obrigações, prazo e foro.',
     specLine: 'Estrutura jurídica pronta para revisão',
     formats: ['docx', 'pdf'],
@@ -145,7 +168,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'resume',
     emoji: '📄',
     label: 'Currículo',
-    category: 'Relatórios',
+    category: 'reports',
     description: 'Currículo limpo, legível por recrutadores e sistemas ATS.',
     specLine: 'Coluna única · leitura otimizada',
     formats: ['docx', 'pdf'],
@@ -155,7 +178,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'lesson_plan',
     emoji: '🗓️',
     label: 'Plano de Aula',
-    category: 'Acadêmico',
+    category: 'academic',
     description: 'Objetivos, habilidades, metodologia, cronograma e avaliação.',
     specLine: 'Estrutura pedagógica pronta para impressão',
     formats: ['docx', 'pdf'],
@@ -165,7 +188,7 @@ export const TOOL_CATALOG: ToolSpec[] = [
     id: 'meeting_minutes',
     emoji: '📝',
     label: 'Ata de Reunião',
-    category: 'Oficial',
+    category: 'official',
     description: 'Pauta, participantes, deliberações, responsáveis e prazos.',
     specLine: 'Registro formal com blocos de decisão',
     formats: ['docx', 'pdf'],
