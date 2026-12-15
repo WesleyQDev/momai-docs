@@ -69,7 +69,7 @@ export const TOOLS_CATALOG: Record<string, Record<string, string>> = {
     it: 'Quiz'
   },
   'Mapa Mental': {
-    'en-US': 'Mind map',
+    'en-US': 'Mind Map',
     es: 'Mapa mental',
     fr: 'Carte mentale',
     de: 'Mindmap',
@@ -302,13 +302,6 @@ export const TOOLS_CATALOG: Record<string, Record<string, string>> = {
     fr: 'Contrat',
     de: 'Vertrag',
     it: 'Contratto'
-  },
-  'Cláusulas numeradas organizadas por objeto, obrigações, prazo e foro.': {
-    'en-US': 'Numbered clauses organized by subject, obligations, term, and jurisdiction.',
-    es: 'Cláusulas numeradas organizadas por objeto, obligaciones, plazo y fuero.',
-    fr: 'Clauses numérotées organisées par objet, obligations, durée et juridiction.',
-    de: 'Nummerierte Klauseln nach Gegenstand, Pflichten, Laufzeit und Gerichtsstand.',
-    it: 'Clausole numerate organizzate per oggetto, obblighi, durata e foro.'
   },
   'Estrutura jurídica pronta para revisão': {
     'en-US': 'Legal structure ready for review',

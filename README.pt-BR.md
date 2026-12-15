@@ -16,3 +16,9 @@ O **MomAI Docs** é um estúdio de criação fundamentado nas suas fontes para g
 - **Rede**: buscar páginas web, transcrições do YouTube e sugestões de fontes.
 - **Arquivos (Leitura e Escrita)**: importar fontes, folhas timbradas e exportar os materiais gerados.
 - **Mensagens do chat**: criar e refinar materiais tanto pelo chat da MomAI quanto pelo estúdio da extensão.
+
+## Versão e licença
+
+Versão 1.2.0 · [Licença MIT](LICENSE) · Créditos de templates, fontes, ícones e bibliotecas: [LICENCAS_TEMPLATES.md](LICENCAS_TEMPLATES.md).
+
+Desenvolvimento: `pnpm install`, `pnpm typecheck`, `pnpm test`, `pnpm build`.

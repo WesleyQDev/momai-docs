@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -48,6 +51,62 @@ describe('docs i18n', () => {
         }
       }
     }
+  })
+
+  it('has no key defined in more than one catalog', () => {
+    const dictionaries = [CATALOG, TOOLS_CATALOG, TEMPLATES_CATALOG, RUNTIME_CATALOG]
+    const seen = new Map<string, number>()
+    const duplicates: string[] = []
+    for (const dictionary of dictionaries) {
+      for (const key of Object.keys(dictionary)) {
+        const count = (seen.get(key) ?? 0) + 1
+        seen.set(key, count)
+        if (count === 2) duplicates.push(key)
+      }
+    }
+    expect(duplicates).toEqual([])
+  })
+
+  it('has a catalog entry for every literal translator key used in src', () => {
+    const srcDir = resolve(__dirname, '../src')
+    const sourceFiles: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = join(dir, entry.name)
+        if (entry.isDirectory()) walk(fullPath)
+        else if (/\.(ts|tsx)$/.test(entry.name)) sourceFiles.push(fullPath)
+      }
+    }
+    walk(srcDir)
+    expect(sourceFiles.length).toBeGreaterThan(0)
+
+    const literalPattern = /\b(?:t|tr)\(\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")/g
+    const translateCorePattern = /\btranslateCore\(\s*[^,\n]+,\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")/g
+    const unquote = (raw: string) =>
+      raw.slice(1, -1).replace(/\\(.)/g, (_match, ch: string) => ({ n: '\n', t: '\t', r: '\r' }[ch] ?? ch))
+
+    const keys = new Set<string>()
+    for (const file of sourceFiles) {
+      const text = readFileSync(file, 'utf8')
+      for (const pattern of [literalPattern, translateCorePattern]) {
+        pattern.lastIndex = 0
+        let match: RegExpExecArray | null
+        while ((match = pattern.exec(text)) !== null) {
+          keys.add(unquote(match[1]))
+        }
+      }
+    }
+    // Guard against the extraction silently matching nothing (broken regex/path).
+    expect(keys.size).toBeGreaterThan(300)
+
+    const mergedKeys = new Set([
+      ...Object.keys(CATALOG),
+      ...Object.keys(TOOLS_CATALOG),
+      ...Object.keys(TEMPLATES_CATALOG),
+      ...Object.keys(RUNTIME_CATALOG)
+    ])
+    const missing = [...keys].filter((key) => !mergedKeys.has(key))
+    expect(missing).toEqual([])
   })
 
   it('builds language rules for all six locales', () => {

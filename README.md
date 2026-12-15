@@ -16,3 +16,9 @@
 - **Network**: fetch web/YouTube sources and curated search suggestions.
 - **Files (Read / Write)**: import source files, letterhead templates, and export generated documents and media.
 - **Chat messages**: interact with your project directly from the main MomAI chat or the extension workspace.
+
+## Version & license
+
+Version 1.2.0 · [MIT License](LICENSE) · Template, font, icon, and library credits: [LICENCAS_TEMPLATES.md](LICENCAS_TEMPLATES.md).
+
+Development: `pnpm install`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
