@@ -644,5 +644,33 @@ export const RUNTIME_CATALOG: DocsCatalog = {
     fr: 'Parfait ! J’ai lancé la génération dans le Studio. Vous pouvez suivre la progression dans la section Générés.',
     de: 'Perfekt! Ich habe die Generierung im Studio gestartet. Sie können den Fortschritt im Bereich „Erstellt“ verfolgen.',
     it: 'Perfetto! Ho avviato la generazione nello Studio. Puoi seguire l’avanzamento nella sezione Generati.'
+  },
+  'Arquivo de timbrado inválido.': {
+    'en-US': 'Invalid letterhead file.',
+    es: 'Archivo de membrete no válido.',
+    fr: 'Fichier d’en-tête invalide.',
+    de: 'Ungültige Briefkopfdatei.',
+    it: 'File di carta intestata non valido.'
+  },
+  'Arquivo de timbrado acima do limite de tamanho permitido.': {
+    'en-US': 'Letterhead file exceeds the allowed size limit.',
+    es: 'El archivo de membrete supera el límite de tamaño permitido.',
+    fr: 'Le fichier d’en-tête dépasse la taille maximale autorisée.',
+    de: 'Die Briefkopfdatei überschreitet das zulässige Größenlimit.',
+    it: 'Il file di carta intestata supera il limite di dimensione consentito.'
+  },
+  'Placeholder não preenchido: {name}': {
+    'en-US': 'Unfilled placeholder: {name}',
+    es: 'Marcador sin completar: {name}',
+    fr: 'Paramètre non renseigné : {name}',
+    de: 'Nicht ausgefüllter Platzhalter: {name}',
+    it: 'Segnaposto non compilato: {name}'
+  },
+  'Arquivo de template excede o limite de tamanho permitido.': {
+    'en-US': 'Template file exceeds the allowed size limit.',
+    es: 'El archivo de plantilla supera el límite de tamaño permitido.',
+    fr: 'Le fichier de modèle dépasse la taille maximale autorisée.',
+    de: 'Die Vorlagendatei überschreitet das zulässige Größenlimit.',
+    it: 'Il file di modello supera il limite di dimensione consentito.'
   }
 }

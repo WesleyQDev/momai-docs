@@ -3333,5 +3333,180 @@ export const CATALOG: DocsCatalog = {
     fr: 'Voir la note finale',
     de: 'Endnote ansehen',
     it: 'Vedi voto finale'
+  },
+  'Falha ao criar projeto.': {
+    'en-US': 'Failed to create project.',
+    es: 'Error al crear el proyecto.',
+    fr: 'Échec de la création du projet.',
+    de: 'Projekt konnte nicht erstellt werden.',
+    it: 'Creazione del progetto non riuscita.'
+  },
+  'Falha ao salvar o título do projeto.': {
+    'en-US': 'Failed to save the project title.',
+    es: 'Error al guardar el título del proyecto.',
+    fr: 'Échec de l’enregistrement du titre du projet.',
+    de: 'Projekttitel konnte nicht gespeichert werden.',
+    it: 'Salvataggio del titolo del progetto non riuscito.'
+  },
+  'Falha ao atualizar o projeto.': {
+    'en-US': 'Failed to update the project.',
+    es: 'Error al actualizar el proyecto.',
+    fr: 'Échec de la mise à jour du projet.',
+    de: 'Projekt konnte nicht aktualisiert werden.',
+    it: 'Aggiornamento del progetto non riuscito.'
+  },
+  'Falha ao renomear arquivo.': {
+    'en-US': 'Failed to rename file.',
+    es: 'Error al renombrar el archivo.',
+    fr: 'Échec du renommage du fichier.',
+    de: 'Datei konnte nicht umbenannt werden.',
+    it: 'Rinomina del file non riuscita.'
+  },
+  'Falha ao excluir arquivo.': {
+    'en-US': 'Failed to delete file.',
+    es: 'Error al eliminar el archivo.',
+    fr: 'Échec de la suppression du fichier.',
+    de: 'Datei konnte nicht gelöscht werden.',
+    it: 'Eliminazione del file non riuscita.'
+  },
+  'Falha ao excluir projeto.': {
+    'en-US': 'Failed to delete project.',
+    es: 'Error al eliminar el proyecto.',
+    fr: 'Échec de la suppression du projet.',
+    de: 'Projekt konnte nicht gelöscht werden.',
+    it: 'Eliminazione del progetto non riuscita.'
+  },
+  'Falha ao excluir projetos.': {
+    'en-US': 'Failed to delete projects.',
+    es: 'Error al eliminar los proyectos.',
+    fr: 'Échec de la suppression des projets.',
+    de: 'Projekte konnten nicht gelöscht werden.',
+    it: 'Eliminazione dei progetti non riuscita.'
+  },
+  'Falha ao remover fonte.': {
+    'en-US': 'Failed to remove source.',
+    es: 'Error al quitar la fuente.',
+    fr: 'Échec de la suppression de la source.',
+    de: 'Quelle konnte nicht entfernt werden.',
+    it: 'Rimozione della fonte non riuscita.'
+  },
+  'Continuando em segundo plano...': {
+    'en-US': 'Continuing in the background...',
+    es: 'Continuando en segundo plano...',
+    fr: 'Poursuite en arrière-plan...',
+    de: 'Wird im Hintergrund fortgesetzt...',
+    it: 'Continuazione in background...'
+  },
+  'Ver menos': {
+    'en-US': 'Show less',
+    es: 'Ver menos',
+    fr: 'Afficher moins',
+    de: 'Weniger anzeigen',
+    it: 'Mostra meno'
+  },
+  'Ver detalhes': {
+    'en-US': 'View details',
+    es: 'Ver detalles',
+    fr: 'Voir les détails',
+    de: 'Details anzeigen',
+    it: 'Vedi dettagli'
+  },
+  'Copiar': {
+    'en-US': 'Copy',
+    es: 'Copiar',
+    fr: 'Copier',
+    de: 'Kopieren',
+    it: 'Copia'
+  },
+  'Link': {
+    'en-US': 'Link',
+    es: 'Enlace',
+    fr: 'Lien',
+    de: 'Link',
+    it: 'Link'
+  },
+  'Enviando...': {
+    'en-US': 'Sending...',
+    es: 'Enviando...',
+    fr: 'Envoi...',
+    de: 'Wird gesendet...',
+    it: 'Invio...'
+  },
+  'Tentar novamente': {
+    'en-US': 'Try again',
+    es: 'Intentar de nuevo',
+    fr: 'Réessayer',
+    de: 'Erneut versuchen',
+    it: 'Riprova'
+  },
+  'Prévia não disponível para este formato.': {
+    'en-US': 'Preview unavailable for this format.',
+    es: 'Vista previa no disponible para este formato.',
+    fr: 'Aperçu indisponible pour ce format.',
+    de: 'Vorschau für dieses Format nicht verfügbar.',
+    it: 'Anteprima non disponibile per questo formato.'
+  },
+  'Perfil do projeto': {
+    'en-US': 'Project profile',
+    es: 'Perfil del proyecto',
+    fr: 'Profil du projet',
+    de: 'Projektprofil',
+    it: 'Profilo del progetto'
+  },
+  'Excluir projeto': {
+    'en-US': 'Delete project',
+    es: 'Eliminar proyecto',
+    fr: 'Supprimer le projet',
+    de: 'Projekt löschen',
+    it: 'Elimina progetto'
+  },
+  'Excluir arquivo': {
+    'en-US': 'Delete file',
+    es: 'Eliminar archivo',
+    fr: 'Supprimer le fichier',
+    de: 'Datei löschen',
+    it: 'Elimina file'
+  },
+  'Esta ação não pode ser desfeita.': {
+    'en-US': 'This action cannot be undone.',
+    es: 'Esta acción no se puede deshacer.',
+    fr: 'Cette action est irréversible.',
+    de: 'Diese Aktion kann nicht rückgängig gemacht werden.',
+    it: 'Questa azione non può essere annullata.'
+  },
+  'Excluindo...': {
+    'en-US': 'Deleting...',
+    es: 'Eliminando...',
+    fr: 'Suppression...',
+    de: 'Wird gelöscht...',
+    it: 'Eliminazione...'
+  },
+  'Algo deu errado ao exibir esta tela.': {
+    'en-US': 'Something went wrong while displaying this screen.',
+    es: 'Algo salió mal al mostrar esta pantalla.',
+    fr: 'Une erreur s’est produite lors de l’affichage de cet écran.',
+    de: 'Beim Anzeigen dieses Bildschirms ist ein Fehler aufgetreten.',
+    it: 'Si è verificato un errore durante la visualizzazione di questa schermata.'
+  },
+  'Arquivo muito grande. Tamanho máximo: {max} MB.': {
+    'en-US': 'File too large. Maximum size: {max} MB.',
+    es: 'Archivo demasiado grande. Tamaño máximo: {max} MB.',
+    fr: 'Fichier trop volumineux. Taille maximale : {max} Mo.',
+    de: 'Datei zu groß. Maximale Größe: {max} MB.',
+    it: 'File troppo grande. Dimensione massima: {max} MB.'
+  },
+  'Tipo de arquivo não suportado: {name}': {
+    'en-US': 'Unsupported file type: {name}',
+    es: 'Tipo de archivo no compatible: {name}',
+    fr: 'Type de fichier non pris en charge : {name}',
+    de: 'Nicht unterstützter Dateityp: {name}',
+    it: 'Tipo di file non supportato: {name}'
+  },
+  'Falha ao carregar projetos.': {
+    'en-US': 'Failed to load projects.',
+    es: 'Error al cargar los proyectos.',
+    fr: 'Échec du chargement des projets.',
+    de: 'Projekte konnten nicht geladen werden.',
+    it: 'Caricamento dei progetti non riuscito.'
   }
 }
