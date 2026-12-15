@@ -20,6 +20,14 @@ import type { BrandKit, DesignTokens, TemplateManifest, ToolId, VisualQAReport }
 import { runVisualQA, type VisualPageMetric } from '../qa/visual-qa.ts'
 import { normalizeLocale, isUntitledProject } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
+import {
+  MAX_BRAND_LOGO_DATA_URL_CHARS,
+  MAX_IMAGE_DATA_URL_CHARS,
+  parseImageDataUrl,
+  sanitizeDesignTokens,
+  sanitizeImageDataUrl,
+  sanitizeLogoDataUrl
+} from '../util/token-safety.ts'
 import { buildDocumentHtml, renderHtmlToPdfBuffer, renderHtmlWithPaginatedToc } from './html-pdf-engine.ts'
 import {
   maybeRenderFlowDiagramPng,
@@ -637,12 +645,13 @@ export async function renderDocxAndPdf(opts: {
 }> {
   const tr = (text: string, vars?: Record<string, string | number>) =>
     translateCore(normalizeLocale(opts.locale), text, vars)
+  const tokens = sanitizeDesignTokens(opts.tokens)
   const blocks = buildDocumentBlocks(opts.toolId, opts.data, opts.brandKit, opts.locale)
   const attachmentsHeading = tr('Anexos')
   const isAbnt = opts.toolId === 'abnt'
-  const primaryHex = opts.tokens.primary.replace('#', '')
-  const textHex = opts.tokens.textPrimary.replace('#', '')
-  const fontBody = opts.tokens.bodyFont || (isAbnt ? 'Liberation Serif' : 'Inter')
+  const primaryHex = tokens.primary.replace('#', '')
+  const textHex = tokens.textPrimary.replace('#', '')
+  const fontBody = tokens.bodyFont || (isAbnt ? 'Liberation Serif' : 'Inter')
 
   // 1. Build native editable DOCX
   const docChildren: Array<Paragraph | Table> = []
@@ -951,9 +960,15 @@ export async function renderDocxAndPdf(opts: {
     }
   }
 
-  const validAttachments = (opts.attachments || []).filter((att) =>
-    /^data:image\/(png|jpe?g);base64,/i.test(att.base64 || '')
-  )
+  const validAttachments = (opts.attachments || [])
+    .map((att) => ({
+      ...att,
+      base64: sanitizeImageDataUrl(att.base64, {
+        maxChars: MAX_IMAGE_DATA_URL_CHARS,
+        allowedMimes: ['png', 'jpg', 'jpeg']
+      })
+    }))
+    .filter((att) => Boolean(att.base64))
   if (validAttachments.length > 0) {
     docChildren.push(
       new Paragraph({
@@ -964,10 +979,13 @@ export async function renderDocxAndPdf(opts: {
       })
     )
     for (const att of validAttachments) {
-      const match = /^data:image\/(png|jpe?g);base64,(.+)$/i.exec(att.base64)
-      if (!match) continue
-      const type = match[1].toLowerCase() === 'png' ? 'png' : 'jpg'
-      const imgData = Buffer.from(match[2], 'base64')
+      const parsed = parseImageDataUrl(att.base64, {
+        maxChars: MAX_IMAGE_DATA_URL_CHARS,
+        allowedMimes: ['png', 'jpg', 'jpeg']
+      })
+      if (!parsed) continue
+      const type = parsed.mime === 'png' ? 'png' : 'jpg'
+      const imgData = Buffer.from(parsed.base64, 'base64')
       docChildren.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
@@ -997,8 +1015,10 @@ export async function renderDocxAndPdf(opts: {
     }
   }
 
-  const headerLogoDataUrl = opts.brandKit?.headerLogoDataUrl || opts.brandKit?.logoDataUrl || ''
-  const footerLogoDataUrl = opts.brandKit?.footerLogoDataUrl || opts.brandKit?.logoDataUrl || ''
+  const headerLogoDataUrl =
+    sanitizeLogoDataUrl(opts.brandKit?.headerLogoDataUrl) || sanitizeLogoDataUrl(opts.brandKit?.logoDataUrl)
+  const footerLogoDataUrl =
+    sanitizeLogoDataUrl(opts.brandKit?.footerLogoDataUrl) || sanitizeLogoDataUrl(opts.brandKit?.logoDataUrl)
   const logoPlacement = opts.brandKit?.logoPlacement || 'header'
   const showLogoInHeader =
     Boolean(headerLogoDataUrl) &&
@@ -1024,10 +1044,13 @@ export async function renderDocxAndPdf(opts: {
   const makeLogoRun = (dataUrl: string) => {
     if (!dataUrl) return null
     try {
-      const match = /^data:image\/(png|jpe?g);base64,(.+)$/i.exec(dataUrl)
-      if (!match) return null
-      const type = match[1].toLowerCase() === 'png' ? 'png' : 'jpg'
-      const data = Buffer.from(match[2], 'base64')
+      const parsed = parseImageDataUrl(dataUrl, {
+        maxChars: MAX_BRAND_LOGO_DATA_URL_CHARS,
+        allowedMimes: ['png', 'jpg', 'jpeg']
+      })
+      if (!parsed) return null
+      const type = parsed.mime === 'png' ? 'png' : 'jpg'
+      const data = Buffer.from(parsed.base64, 'base64')
       return new ImageRun({
         data,
         type,
@@ -1103,7 +1126,7 @@ export async function renderDocxAndPdf(opts: {
   // 2. Build matching PDF + SVG previews + VisualQA metrics
   const pdfDoc = await PDFDocument.create()
   const useSerif =
-    isAbnt || /merriweather|georgia|times|serif|garamond|playfair/i.test(`${opts.tokens.headingFont} ${opts.tokens.bodyFont}`)
+    isAbnt || /merriweather|georgia|times|serif|garamond|playfair/i.test(`${escapeXml(tokens.headingFont)} ${escapeXml(tokens.bodyFont)}`)
   const regularFont = await pdfDoc.embedFont(useSerif ? StandardFonts.TimesRoman : StandardFonts.Helvetica)
   const boldFont = await pdfDoc.embedFont(useSerif ? StandardFonts.TimesRomanBold : StandardFonts.HelveticaBold)
   const italicFont = await pdfDoc.embedFont(useSerif ? StandardFonts.TimesRomanItalic : StandardFonts.HelveticaOblique)
@@ -1116,11 +1139,11 @@ export async function renderDocxAndPdf(opts: {
   const marginBottom = isAbnt ? 57 : 58
   const usableWidth = pageWidth - marginLeft - marginRight
 
-  const primaryC = hexRgb01(opts.tokens.primary)
-  const accentC = hexRgb01(opts.tokens.accent)
-  const borderC = hexRgb01(opts.tokens.border)
-  const textC = hexRgb01(opts.tokens.textPrimary)
-  const mutedC = hexRgb01(opts.tokens.textMuted)
+  const primaryC = hexRgb01(tokens.primary)
+  const accentC = hexRgb01(tokens.accent)
+  const borderC = hexRgb01(tokens.border)
+  const textC = hexRgb01(tokens.textPrimary)
+  const mutedC = hexRgb01(tokens.textMuted)
   const pdfPrimary = rgb(primaryC.r, primaryC.g, primaryC.b)
   const pdfAccent = rgb(accentC.r, accentC.g, accentC.b)
   const pdfBorder = rgb(borderC.r, borderC.g, borderC.b)
@@ -1192,37 +1215,37 @@ export async function renderDocxAndPdf(opts: {
           topSvg += `<image href="${escapeXml(headerLogoDataUrl)}" x="${marginLeft}" y="44" width="44" height="44" preserveAspectRatio="xMidYMid meet" />`
         } else {
           topSvg +=
-            `<rect x="${marginLeft}" y="44" width="44" height="44" rx="10" fill="${opts.tokens.primary}" />` +
+            `<rect x="${marginLeft}" y="44" width="44" height="44" rx="10" fill="${escapeXml(tokens.primary)}" />` +
             `<text x="${marginLeft + 22}" y="71" text-anchor="middle" font-family="${svgFontFamily}" font-size="15" font-weight="700" fill="#FFFFFF">${escapeXml(initials)}</text>`
         }
 
         const metaX = marginLeft + 58
         const badgeStr = toWinAnsiSafe((b.badgeLabel || (opts.toolId === 'apostila' ? tr('Apostila Didática') : '')).toUpperCase())
         if (b.institution) {
-          topSvg += `<text x="${metaX}" y="60" font-family="${svgFontFamily}" font-size="10" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(b.institution.toUpperCase())}</text>`
+          topSvg += `<text x="${metaX}" y="60" font-family="${svgFontFamily}" font-size="10" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(b.institution.toUpperCase())}</text>`
         }
         if (badgeStr) {
           const bw = Math.min(usableWidth - 80, boldFont.widthOfTextAtSize(badgeStr, 8.5) + 22)
           const by = b.institution ? 66 : 56
           topSvg +=
-            `<rect x="${metaX}" y="${by}" width="${bw.toFixed(1)}" height="20" rx="6" fill="${opts.tokens.surfaceAlt}" />` +
-            `<text x="${(metaX + 11).toFixed(1)}" y="${by + 13}" font-family="${svgFontFamily}" font-size="8.5" font-weight="700" fill="${opts.tokens.accent}">${escapeXml(badgeStr)}</text>`
+            `<rect x="${metaX}" y="${by}" width="${bw.toFixed(1)}" height="20" rx="6" fill="${escapeXml(tokens.surfaceAlt)}" />` +
+            `<text x="${(metaX + 11).toFixed(1)}" y="${by + 13}" font-family="${svgFontFamily}" font-size="8.5" font-weight="700" fill="${escapeXml(tokens.accent)}">${escapeXml(badgeStr)}</text>`
         }
-        topSvg += `<line x1="${marginLeft}" y1="108" x2="${pageWidth - marginRight}" y2="108" stroke="${opts.tokens.border}" stroke-width="0.9" />`
+        topSvg += `<line x1="${marginLeft}" y1="108" x2="${pageWidth - marginRight}" y2="108" stroke="${escapeXml(tokens.border)}" stroke-width="0.9" />`
 
         const titleLines = wrapTextToLines(b.text || '', boldFont, 26, usableWidth - 20)
         let midY = 345
         let midSvg = ''
         for (const tl of titleLines) {
-          midSvg += `<text x="${marginLeft}" y="${midY}" font-family="${svgFontFamily}" font-size="26" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(tl)}</text>`
+          midSvg += `<text x="${marginLeft}" y="${midY}" font-family="${svgFontFamily}" font-size="26" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(tl)}</text>`
           midY += 34
         }
-        midSvg += `<rect x="${marginLeft}" y="${midY - 12}" width="52" height="4" rx="2" fill="${opts.tokens.accent}" />`
+        midSvg += `<rect x="${marginLeft}" y="${midY - 12}" width="52" height="4" rx="2" fill="${escapeXml(tokens.accent)}" />`
         midY += 16
         if (b.subtitle) {
           const subLines = wrapTextToLines(b.subtitle, regularFont, 12, usableWidth - 20)
           for (const sl of subLines) {
-            midSvg += `<text x="${marginLeft}" y="${midY}" font-family="${svgFontFamily}" font-size="12" fill="${opts.tokens.textMuted}">${escapeXml(sl)}</text>`
+            midSvg += `<text x="${marginLeft}" y="${midY}" font-family="${svgFontFamily}" font-size="12" fill="${escapeXml(tokens.textMuted)}">${escapeXml(sl)}</text>`
             midY += 18
           }
         }
@@ -1230,10 +1253,10 @@ export async function renderDocxAndPdf(opts: {
         const motifCx = pageWidth / 2
         const motifCy = Math.max(midY + 64, 535)
         const motifSvg =
-          `<circle cx="${motifCx}" cy="${motifCy}" r="32" fill="${opts.tokens.surfaceAlt}" />` +
-          `<path d="M${motifCx - 110} ${motifCy + 4} Q${motifCx - 55} ${motifCy - 14} ${motifCx} ${motifCy} T${motifCx + 110} ${motifCy - 4}" fill="none" stroke="${opts.tokens.accent}" stroke-width="1" stroke-dasharray="3 3" opacity="0.55" />` +
-          `<rect x="${motifCx - 16}" y="${motifCy - 12}" width="15" height="22" rx="2" fill="none" stroke="${opts.tokens.primary}" stroke-width="1.6" />` +
-          `<rect x="${motifCx + 1}" y="${motifCy - 12}" width="15" height="22" rx="2" fill="none" stroke="${opts.tokens.primary}" stroke-width="1.6" />`
+          `<circle cx="${motifCx}" cy="${motifCy}" r="32" fill="${escapeXml(tokens.surfaceAlt)}" />` +
+          `<path d="M${motifCx - 110} ${motifCy + 4} Q${motifCx - 55} ${motifCy - 14} ${motifCx} ${motifCy} T${motifCx + 110} ${motifCy - 4}" fill="none" stroke="${escapeXml(tokens.accent)}" stroke-width="1" stroke-dasharray="3 3" opacity="0.55" />` +
+          `<rect x="${motifCx - 16}" y="${motifCy - 12}" width="15" height="22" rx="2" fill="none" stroke="${escapeXml(tokens.primary)}" stroke-width="1.6" />` +
+          `<rect x="${motifCx + 1}" y="${motifCy - 12}" width="15" height="22" rx="2" fill="none" stroke="${escapeXml(tokens.primary)}" stroke-width="1.6" />`
 
         svgPages[svgPages.length - 1].push(topSvg + midSvg + motifSvg)
       }
@@ -1241,7 +1264,7 @@ export async function renderDocxAndPdf(opts: {
         page.drawRectangle({ x: marginLeft, y: pageHeight - 44, width: usableWidth, height: 1.5, color: pdfPrimary })
         if (!isLeftAlignedCover) {
           svgPages[svgPages.length - 1].push(
-            `<rect x="${marginLeft}" y="44" width="${usableWidth}" height="1.5" fill="${opts.tokens.primary}" />`
+            `<rect x="${marginLeft}" y="44" width="${usableWidth}" height="1.5" fill="${escapeXml(tokens.primary)}" />`
           )
         }
       } else if (coverPreset === 'whiteboard' || coverPreset === 'playful') {
@@ -1256,16 +1279,16 @@ export async function renderDocxAndPdf(opts: {
           borderWidth: 0.8
         })
         svgPages[svgPages.length - 1].push(
-          `<rect x="0" y="0" width="${pageWidth}" height="294" fill="${opts.tokens.surfaceAlt}" />` +
-          `<rect x="0" y="294" width="${pageWidth}" height="3" fill="${opts.tokens.accent}" />` +
-          `<rect x="20" y="20" width="${pageWidth - 40}" height="${pageHeight - 40}" rx="8" fill="none" stroke="${opts.tokens.border}" stroke-width="0.8" />`
+          `<rect x="0" y="0" width="${pageWidth}" height="294" fill="${escapeXml(tokens.surfaceAlt)}" />` +
+          `<rect x="0" y="294" width="${pageWidth}" height="3" fill="${escapeXml(tokens.accent)}" />` +
+          `<rect x="20" y="20" width="${pageWidth - 40}" height="${pageHeight - 40}" rx="8" fill="none" stroke="${escapeXml(tokens.border)}" stroke-width="0.8" />`
         )
       } else if (coverPreset === 'minimal') {
         page.drawRectangle({ x: marginLeft, y: pageHeight - 36, width: usableWidth, height: 2, color: pdfPrimary })
         page.drawRectangle({ x: marginLeft, y: 32, width: usableWidth, height: 1, color: pdfBorder })
         svgPages[svgPages.length - 1].push(
-          `<rect x="${marginLeft}" y="34" width="${usableWidth}" height="2" fill="${opts.tokens.primary}" />` +
-          `<rect x="${marginLeft}" y="${pageHeight - 33}" width="${usableWidth}" height="1" fill="${opts.tokens.border}" />`
+          `<rect x="${marginLeft}" y="34" width="${usableWidth}" height="2" fill="${escapeXml(tokens.primary)}" />` +
+          `<rect x="${marginLeft}" y="${pageHeight - 33}" width="${usableWidth}" height="1" fill="${escapeXml(tokens.border)}" />`
         )
       } else {
         page.drawRectangle({ x: 0, y: pageHeight - 16, width: pageWidth, height: 16, color: pdfPrimary })
@@ -1273,9 +1296,9 @@ export async function renderDocxAndPdf(opts: {
         page.drawRectangle({ x: 0, y: 0, width: pageWidth, height: 8, color: pdfPrimary })
         if (!isLeftAlignedCover) {
           svgPages[svgPages.length - 1].push(
-            `<rect x="0" y="0" width="${pageWidth}" height="16" fill="${opts.tokens.primary}" />` +
-            `<rect x="0" y="16" width="${pageWidth}" height="4" fill="${opts.tokens.accent}" />` +
-            `<rect x="0" y="${pageHeight - 8}" width="${pageWidth}" height="8" fill="${opts.tokens.primary}" />`
+            `<rect x="0" y="0" width="${pageWidth}" height="16" fill="${escapeXml(tokens.primary)}" />` +
+            `<rect x="0" y="16" width="${pageWidth}" height="4" fill="${escapeXml(tokens.accent)}" />` +
+            `<rect x="0" y="${pageHeight - 8}" width="${pageWidth}" height="8" fill="${escapeXml(tokens.primary)}" />`
           )
         }
       }
@@ -1283,10 +1306,13 @@ export async function renderDocxAndPdf(opts: {
       let drewLogo = false
       if (showLogoInHeader && headerLogoDataUrl) {
         try {
-          const m = /^data:image\/(png|jpe?g);base64,(.+)$/i.exec(headerLogoDataUrl)
-          if (m) {
-            const imgBytes = Buffer.from(m[2], 'base64')
-            const embedded = m[1].toLowerCase() === 'png' ? await pdfDoc.embedPng(imgBytes) : await pdfDoc.embedJpg(imgBytes)
+          const parsedLogo = parseImageDataUrl(headerLogoDataUrl, {
+            maxChars: MAX_BRAND_LOGO_DATA_URL_CHARS,
+            allowedMimes: ['png', 'jpg', 'jpeg']
+          })
+          if (parsedLogo) {
+            const imgBytes = Buffer.from(parsedLogo.base64, 'base64')
+            const embedded = parsedLogo.mime === 'png' ? await pdfDoc.embedPng(imgBytes) : await pdfDoc.embedJpg(imgBytes)
             const scale = Math.min(88 / embedded.width, 88 / embedded.height, 1)
             const lw = embedded.width * scale
             const lh = embedded.height * scale
@@ -1318,8 +1344,8 @@ export async function renderDocxAndPdf(opts: {
         page.drawText(initials, { x: emblemCx - initW / 2, y: emblemCy - 5.5, size: 15, font: boldFont, color: pdfPrimary })
         if (!isLeftAlignedCover) {
           svgPages[svgPages.length - 1].push(
-            `<circle cx="${emblemCx.toFixed(1)}" cy="${(pageHeight - emblemCy).toFixed(1)}" r="26" fill="${opts.tokens.surfaceAlt}" stroke="${opts.tokens.accent}" stroke-width="1.5" />` +
-            `<text x="${emblemCx.toFixed(1)}" y="${(pageHeight - emblemCy + 5.5).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="15" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(initials)}</text>`
+            `<circle cx="${emblemCx.toFixed(1)}" cy="${(pageHeight - emblemCy).toFixed(1)}" r="26" fill="${escapeXml(tokens.surfaceAlt)}" stroke="${escapeXml(tokens.accent)}" stroke-width="1.5" />` +
+            `<text x="${emblemCx.toFixed(1)}" y="${(pageHeight - emblemCy + 5.5).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="15" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(initials)}</text>`
           )
         }
         cy = emblemCy - 44
@@ -1332,7 +1358,7 @@ export async function renderDocxAndPdf(opts: {
           page.drawText(il, { x: ix, y: cy, size: 10, font: boldFont, color: pdfAccent })
           if (!isLeftAlignedCover) {
             svgPages[svgPages.length - 1].push(
-              `<text x="${(pageWidth / 2).toFixed(1)}" y="${(pageHeight - cy + 10).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="10" font-weight="700" fill="${opts.tokens.accent}">${escapeXml(il)}</text>`
+              `<text x="${(pageWidth / 2).toFixed(1)}" y="${(pageHeight - cy + 10).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="10" font-weight="700" fill="${escapeXml(tokens.accent)}">${escapeXml(il)}</text>`
             )
           }
           cy -= 15
@@ -1349,8 +1375,8 @@ export async function renderDocxAndPdf(opts: {
         page.drawText(badgeStr, { x: (pageWidth - tw) / 2, y: by + 6.5, size: 8.5, font: boldFont, color: pdfAccent })
         if (!isLeftAlignedCover) {
           svgPages[svgPages.length - 1].push(
-            `<rect x="${bx.toFixed(1)}" y="${(pageHeight - by - 20).toFixed(1)}" width="${bw.toFixed(1)}" height="20" rx="10" fill="${opts.tokens.surfaceAlt}" stroke="${opts.tokens.accent}" stroke-width="0.8" />` +
-            `<text x="${(pageWidth / 2).toFixed(1)}" y="${(pageHeight - by - 6.5).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="8.5" font-weight="700" fill="${opts.tokens.accent}">${escapeXml(badgeStr)}</text>`
+            `<rect x="${bx.toFixed(1)}" y="${(pageHeight - by - 20).toFixed(1)}" width="${bw.toFixed(1)}" height="20" rx="10" fill="${escapeXml(tokens.surfaceAlt)}" stroke="${escapeXml(tokens.accent)}" stroke-width="0.8" />` +
+            `<text x="${(pageWidth / 2).toFixed(1)}" y="${(pageHeight - by - 6.5).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="8.5" font-weight="700" fill="${escapeXml(tokens.accent)}">${escapeXml(badgeStr)}</text>`
           )
         }
         cy = by - 26
@@ -1362,7 +1388,7 @@ export async function renderDocxAndPdf(opts: {
         page.drawText(tl, { x: tx, y: cy, size: 24, font: boldFont, color: pdfPrimary })
         if (!isLeftAlignedCover) {
           svgPages[svgPages.length - 1].push(
-            `<text x="${(pageWidth / 2).toFixed(1)}" y="${(pageHeight - cy + 24).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="24" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(tl)}</text>`
+            `<text x="${(pageWidth / 2).toFixed(1)}" y="${(pageHeight - cy + 24).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="24" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(tl)}</text>`
           )
         }
         cy -= 32
@@ -1372,7 +1398,7 @@ export async function renderDocxAndPdf(opts: {
       page.drawRectangle({ x: (pageWidth - barW) / 2, y: cy, width: barW, height: 3, color: pdfAccent })
       if (!isLeftAlignedCover) {
         svgPages[svgPages.length - 1].push(
-          `<rect x="${((pageWidth - barW) / 2).toFixed(1)}" y="${(pageHeight - cy).toFixed(1)}" width="${barW}" height="3" rx="1.5" fill="${opts.tokens.accent}" />`
+          `<rect x="${((pageWidth - barW) / 2).toFixed(1)}" y="${(pageHeight - cy).toFixed(1)}" width="${barW}" height="3" rx="1.5" fill="${escapeXml(tokens.accent)}" />`
         )
       }
       cy -= 24
@@ -1383,7 +1409,7 @@ export async function renderDocxAndPdf(opts: {
           page.drawText(sl, { x: (pageWidth - sw) / 2, y: cy, size: 12, font: regularFont, color: pdfMuted })
           if (!isLeftAlignedCover) {
             svgPages[svgPages.length - 1].push(
-              `<text x="${(pageWidth / 2).toFixed(1)}" y="${(pageHeight - cy + 12).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="12" fill="${opts.tokens.textMuted}">${escapeXml(sl)}</text>`
+              `<text x="${(pageWidth / 2).toFixed(1)}" y="${(pageHeight - cy + 12).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="12" fill="${escapeXml(tokens.textMuted)}">${escapeXml(sl)}</text>`
             )
           }
           cy -= 18
@@ -1412,12 +1438,12 @@ export async function renderDocxAndPdf(opts: {
             borderWidth: 0.7
           })
           svgPages[svgPages.length - 1].push(
-            `<rect x="${marginLeft}" y="${(pageHeight - cardTopY).toFixed(1)}" width="${usableWidth}" height="${cardH.toFixed(1)}" rx="6" fill="${opts.tokens.surfaceAlt}" stroke="${opts.tokens.border}" stroke-width="0.8" />`
+            `<rect x="${marginLeft}" y="${(pageHeight - cardTopY).toFixed(1)}" width="${usableWidth}" height="${cardH.toFixed(1)}" rx="6" fill="${escapeXml(tokens.surfaceAlt)}" stroke="${escapeXml(tokens.border)}" stroke-width="0.8" />`
           )
           const idTitle = toWinAnsiSafe(tr('Identificação do Estudante').toUpperCase())
           page.drawText(idTitle, { x: marginLeft + 14, y: cardTopY - 18, size: 8.5, font: boldFont, color: pdfAccent })
           svgPages[svgPages.length - 1].push(
-            `<text x="${marginLeft + 14}" y="${(pageHeight - (cardTopY - 18)).toFixed(1)}" font-family="${svgFontFamily}" font-size="8.5" font-weight="700" fill="${opts.tokens.accent}">${escapeXml(idTitle)}</text>`
+            `<text x="${marginLeft + 14}" y="${(pageHeight - (cardTopY - 18)).toFixed(1)}" font-family="${svgFontFamily}" font-size="8.5" font-weight="700" fill="${escapeXml(tokens.accent)}">${escapeXml(idTitle)}</text>`
           )
           fields.forEach((fieldLabel, fIdx) => {
             const fy = cardTopY - 38 - fIdx * 24
@@ -1429,8 +1455,8 @@ export async function renderDocxAndPdf(opts: {
             if (lineEndX > lineStartX + 20) {
               page.drawLine({ start: { x: lineStartX, y: fy - 2 }, end: { x: lineEndX, y: fy - 2 }, thickness: 0.7, color: pdfBorder })
               svgPages[svgPages.length - 1].push(
-                `<text x="${marginLeft + 14}" y="${(pageHeight - fy).toFixed(1)}" font-family="${svgFontFamily}" font-size="9.5" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(cleanLabel)}</text>` +
-                `<line x1="${lineStartX.toFixed(1)}" y1="${(pageHeight - fy + 2).toFixed(1)}" x2="${lineEndX.toFixed(1)}" y2="${(pageHeight - fy + 2).toFixed(1)}" stroke="${opts.tokens.border}" stroke-width="0.8" />`
+                `<text x="${marginLeft + 14}" y="${(pageHeight - fy).toFixed(1)}" font-family="${svgFontFamily}" font-size="9.5" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(cleanLabel)}</text>` +
+                `<line x1="${lineStartX.toFixed(1)}" y1="${(pageHeight - fy + 2).toFixed(1)}" x2="${lineEndX.toFixed(1)}" y2="${(pageHeight - fy + 2).toFixed(1)}" stroke="${escapeXml(tokens.border)}" stroke-width="0.8" />`
               )
             }
           })
@@ -1451,19 +1477,19 @@ export async function renderDocxAndPdf(opts: {
         })
         page.drawRectangle({ x: marginLeft, y: boxBottomY, width: 3.5, height: presBoxH, color: pdfAccent })
         svgPages[svgPages.length - 1].push(
-          `<rect x="${marginLeft}" y="${(pageHeight - boxTopY).toFixed(1)}" width="${usableWidth}" height="${presBoxH.toFixed(1)}" rx="6" fill="${opts.tokens.surfaceAlt}" stroke="${opts.tokens.border}" stroke-width="0.8" />` +
-          `<rect x="${marginLeft}" y="${(pageHeight - boxTopY).toFixed(1)}" width="3.5" height="${presBoxH.toFixed(1)}" rx="1.5" fill="${opts.tokens.accent}" />`
+          `<rect x="${marginLeft}" y="${(pageHeight - boxTopY).toFixed(1)}" width="${usableWidth}" height="${presBoxH.toFixed(1)}" rx="6" fill="${escapeXml(tokens.surfaceAlt)}" stroke="${escapeXml(tokens.border)}" stroke-width="0.8" />` +
+          `<rect x="${marginLeft}" y="${(pageHeight - boxTopY).toFixed(1)}" width="3.5" height="${presBoxH.toFixed(1)}" rx="1.5" fill="${escapeXml(tokens.accent)}" />`
         )
         const presTitle = tr('Apresentação')
         page.drawText(presTitle, { x: marginLeft + 16, y: boxTopY - 20, size: 11, font: boldFont, color: pdfPrimary })
         svgPages[svgPages.length - 1].push(
-          `<text x="${marginLeft + 16}" y="${(pageHeight - (boxTopY - 20)).toFixed(1)}" font-family="${svgFontFamily}" font-size="11" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(presTitle)}</text>`
+          `<text x="${marginLeft + 16}" y="${(pageHeight - (boxTopY - 20)).toFixed(1)}" font-family="${svgFontFamily}" font-size="11" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(presTitle)}</text>`
         )
         presLines.forEach((pl, idx) => {
           const ly = boxTopY - 38 - idx * 15
           page.drawText(pl, { x: marginLeft + 16, y: ly, size: 10.2, font: regularFont, color: pdfText })
           svgPages[svgPages.length - 1].push(
-            `<text x="${marginLeft + 16}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.2" fill="${opts.tokens.textPrimary}">${escapeXml(pl)}</text>`
+            `<text x="${marginLeft + 16}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.2" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(pl)}</text>`
           )
         })
       }
@@ -1509,8 +1535,8 @@ export async function renderDocxAndPdf(opts: {
         page.drawRectangle({ x: marginLeft, y: bannerBottom, width: usableWidth, height: bannerH, color: pdfPrimary })
         page.drawRectangle({ x: marginLeft, y: bannerBottom, width: 5, height: bannerH, color: pdfAccent })
         svgPages[svgPages.length - 1].push(
-          `<rect x="${marginLeft}" y="${(pageHeight - cursorY - 10).toFixed(1)}" width="${usableWidth}" height="${bannerH}" rx="6" fill="${opts.tokens.primary}" />` +
-          `<rect x="${marginLeft}" y="${(pageHeight - cursorY - 10).toFixed(1)}" width="5" height="${bannerH}" rx="2" fill="${opts.tokens.accent}" />`
+          `<rect x="${marginLeft}" y="${(pageHeight - cursorY - 10).toFixed(1)}" width="${usableWidth}" height="${bannerH}" rx="6" fill="${escapeXml(tokens.primary)}" />` +
+          `<rect x="${marginLeft}" y="${(pageHeight - cursorY - 10).toFixed(1)}" width="5" height="${bannerH}" rx="2" fill="${escapeXml(tokens.accent)}" />`
         )
         page.drawText(modLabel, { x: marginLeft + 16, y: cursorY - 6, size: 8.5, font: boldFont, color: rgb(0.95, 0.95, 0.95) })
         svgPages[svgPages.length - 1].push(
@@ -1533,8 +1559,8 @@ export async function renderDocxAndPdf(opts: {
         page.drawRectangle({ x: marginLeft, y: cursorY - 5, width: badgeW, height: 17, color: pdfSoftTint })
         page.drawText(modLabel, { x: marginLeft + 9, y: cursorY, size: 8.5, font: boldFont, color: pdfAccent })
         svgPages[svgPages.length - 1].push(
-          `<rect x="${marginLeft}" y="${(pageHeight - cursorY - 12).toFixed(1)}" width="${badgeW.toFixed(1)}" height="17" rx="4" fill="${opts.tokens.surfaceAlt}" />` +
-          `<text x="${marginLeft + 9}" y="${(pageHeight - cursorY).toFixed(1)}" font-family="${svgFontFamily}" font-size="8.5" font-weight="700" letter-spacing="0.8" fill="${opts.tokens.accent}">${escapeXml(modLabel)}</text>`
+          `<rect x="${marginLeft}" y="${(pageHeight - cursorY - 12).toFixed(1)}" width="${badgeW.toFixed(1)}" height="17" rx="4" fill="${escapeXml(tokens.surfaceAlt)}" />` +
+          `<text x="${marginLeft + 9}" y="${(pageHeight - cursorY).toFixed(1)}" font-family="${svgFontFamily}" font-size="8.5" font-weight="700" letter-spacing="0.8" fill="${escapeXml(tokens.accent)}">${escapeXml(modLabel)}</text>`
         )
         cursorY -= 24
         currentUsedY += 24
@@ -1542,7 +1568,7 @@ export async function renderDocxAndPdf(opts: {
       for (const line of chLines) {
         page.drawText(line, { x: marginLeft, y: cursorY, size: 17, font: boldFont, color: pdfPrimary })
         svgPages[svgPages.length - 1].push(
-          `<text x="${marginLeft}" y="${(pageHeight - cursorY + 17).toFixed(1)}" font-family="${svgFontFamily}" font-size="17" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(line)}</text>`
+          `<text x="${marginLeft}" y="${(pageHeight - cursorY + 17).toFixed(1)}" font-family="${svgFontFamily}" font-size="17" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(line)}</text>`
         )
         cursorY -= 22
         currentUsedY += 22
@@ -1550,8 +1576,8 @@ export async function renderDocxAndPdf(opts: {
       page.drawRectangle({ x: marginLeft, y: cursorY + 6, width: 48, height: 2.5, color: pdfAccent })
       page.drawRectangle({ x: marginLeft + 52, y: cursorY + 6.75, width: usableWidth - 52, height: 0.75, color: pdfBorder })
       svgPages[svgPages.length - 1].push(
-        `<rect x="${marginLeft}" y="${(pageHeight - (cursorY + 8.5)).toFixed(1)}" width="48" height="2.5" rx="1.2" fill="${opts.tokens.accent}" />` +
-        `<rect x="${marginLeft + 52}" y="${(pageHeight - (cursorY + 7.5)).toFixed(1)}" width="${usableWidth - 52}" height="0.8" fill="${opts.tokens.border}" />`
+        `<rect x="${marginLeft}" y="${(pageHeight - (cursorY + 8.5)).toFixed(1)}" width="48" height="2.5" rx="1.2" fill="${escapeXml(tokens.accent)}" />` +
+        `<rect x="${marginLeft + 52}" y="${(pageHeight - (cursorY + 7.5)).toFixed(1)}" width="${usableWidth - 52}" height="0.8" fill="${escapeXml(tokens.border)}" />`
       )
       cursorY -= 16
       currentUsedY += 16
@@ -1587,12 +1613,12 @@ export async function renderDocxAndPdf(opts: {
         if (isHeaderRow) {
           page.drawRectangle({ x: marginLeft, y: pdfRowBottom, width: usableWidth, height: rowH, color: pdfHeaderBg })
           svgPages[svgPages.length - 1].push(
-            `<rect x="${marginLeft}" y="${svgRowTop.toFixed(1)}" width="${usableWidth}" height="${rowH}" fill="${opts.tokens.surfaceAlt}" />`
+            `<rect x="${marginLeft}" y="${svgRowTop.toFixed(1)}" width="${usableWidth}" height="${rowH}" fill="${escapeXml(tokens.surfaceAlt)}" />`
           )
         } else if (isAltRow) {
           page.drawRectangle({ x: marginLeft, y: pdfRowBottom, width: usableWidth, height: rowH, color: pdfPrimaryTint })
           svgPages[svgPages.length - 1].push(
-            `<rect x="${marginLeft}" y="${svgRowTop.toFixed(1)}" width="${usableWidth}" height="${rowH}" fill="${opts.tokens.surfaceAlt}" opacity="0.45" />`
+            `<rect x="${marginLeft}" y="${svgRowTop.toFixed(1)}" width="${usableWidth}" height="${rowH}" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.45" />`
           )
         }
 
@@ -1607,7 +1633,7 @@ export async function renderDocxAndPdf(opts: {
             borderWidth: 0.6
           })
           svgPages[svgPages.length - 1].push(
-            `<rect x="${cellX.toFixed(1)}" y="${svgRowTop.toFixed(1)}" width="${colW.toFixed(1)}" height="${rowH}" fill="none" stroke="${opts.tokens.border}" stroke-width="0.7" />`
+            `<rect x="${cellX.toFixed(1)}" y="${svgRowTop.toFixed(1)}" width="${colW.toFixed(1)}" height="${rowH}" fill="none" stroke="${escapeXml(tokens.border)}" stroke-width="0.7" />`
           )
           cellWrapped[cIdx].forEach((lineText, lIdx) => {
             const ly = cursorY - 13 - lIdx * 11.5
@@ -1619,7 +1645,7 @@ export async function renderDocxAndPdf(opts: {
               color: isHeaderRow ? pdfPrimary : pdfText
             })
             svgPages[svgPages.length - 1].push(
-              `<text x="${(cellX + cellPadX).toFixed(1)}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="8.8" font-weight="${isHeaderRow ? '700' : '400'}" fill="${isHeaderRow ? opts.tokens.primary : opts.tokens.textPrimary}">${escapeXml(lineText)}</text>`
+              `<text x="${(cellX + cellPadX).toFixed(1)}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="8.8" font-weight="${isHeaderRow ? '700' : '400'}" fill="${isHeaderRow ? escapeXml(tokens.primary) : escapeXml(tokens.textPrimary)}">${escapeXml(lineText)}</text>`
             )
           })
         }
@@ -1671,7 +1697,7 @@ export async function renderDocxAndPdf(opts: {
             borderWidth: 0.7
           })
           svgPages[svgPages.length - 1].push(
-            `<rect x="${bx.toFixed(1)}" y="${svgTop.toFixed(1)}" width="${colW.toFixed(1)}" height="${boxH.toFixed(1)}" rx="6" fill="${opts.tokens.surfaceAlt}" stroke="${opts.tokens.border}" stroke-width="0.9" />`
+            `<rect x="${bx.toFixed(1)}" y="${svgTop.toFixed(1)}" width="${colW.toFixed(1)}" height="${boxH.toFixed(1)}" rx="6" fill="${escapeXml(tokens.surfaceAlt)}" stroke="${escapeXml(tokens.border)}" stroke-width="0.9" />`
           )
           const lines = colIdx === 0 ? leftLines : rightLines
           lines.forEach((ln, lIdx) => {
@@ -1681,7 +1707,7 @@ export async function renderDocxAndPdf(opts: {
             if (ln.isBulletStart) {
               page.drawCircle({ x: bx + pad + 3.5, y: ly + 3, size: 2.2, color: pdfAccent })
               svgPages[svgPages.length - 1].push(
-                `<circle cx="${(bx + pad + 3.5).toFixed(1)}" cy="${(pageHeight - (ly + 3)).toFixed(1)}" r="2.2" fill="${opts.tokens.accent}" />`
+                `<circle cx="${(bx + pad + 3.5).toFixed(1)}" cy="${(pageHeight - (ly + 3)).toFixed(1)}" r="2.2" fill="${escapeXml(tokens.accent)}" />`
               )
             }
             page.drawText(ln.text, {
@@ -1692,7 +1718,7 @@ export async function renderDocxAndPdf(opts: {
               color: ln.bold ? pdfPrimary : pdfText
             })
             svgPages[svgPages.length - 1].push(
-              `<text x="${textX.toFixed(1)}" y="${svgLy.toFixed(1)}" font-family="${svgFontFamily}" font-size="${ln.bold ? 10.5 : 9.5}" font-weight="${ln.bold ? '700' : '400'}" fill="${ln.bold ? opts.tokens.primary : opts.tokens.textPrimary}">${escapeXml(ln.text)}</text>`
+              `<text x="${textX.toFixed(1)}" y="${svgLy.toFixed(1)}" font-family="${svgFontFamily}" font-size="${ln.bold ? 10.5 : 9.5}" font-weight="${ln.bold ? '700' : '400'}" fill="${ln.bold ? escapeXml(tokens.primary) : escapeXml(tokens.textPrimary)}">${escapeXml(ln.text)}</text>`
             )
           })
         })
@@ -1714,7 +1740,7 @@ export async function renderDocxAndPdf(opts: {
         if (tIdx < b.timelineItems.length - 1) {
           page.drawRectangle({ x: circleX - 0.6, y: cursorY - itemH, width: 1.2, height: itemH - 7, color: pdfBorder })
           svgPages[svgPages.length - 1].push(
-            `<line x1="${circleX.toFixed(1)}" y1="${(svgCy + 8).toFixed(1)}" x2="${circleX.toFixed(1)}" y2="${(svgCy + itemH).toFixed(1)}" stroke="${opts.tokens.border}" stroke-width="1.2" />`
+            `<line x1="${circleX.toFixed(1)}" y1="${(svgCy + 8).toFixed(1)}" x2="${circleX.toFixed(1)}" y2="${(svgCy + itemH).toFixed(1)}" stroke="${escapeXml(tokens.border)}" stroke-width="1.2" />`
           )
         }
         page.drawCircle({ x: circleX, y: circleY, size: 8.5, color: pdfAccent })
@@ -1728,21 +1754,21 @@ export async function renderDocxAndPdf(opts: {
           color: rgb(1, 1, 1)
         })
         svgPages[svgPages.length - 1].push(
-          `<circle cx="${circleX.toFixed(1)}" cy="${svgCy.toFixed(1)}" r="8.5" fill="${opts.tokens.accent}" />` +
+          `<circle cx="${circleX.toFixed(1)}" cy="${svgCy.toFixed(1)}" r="8.5" fill="${escapeXml(tokens.accent)}" />` +
           `<text x="${circleX.toFixed(1)}" y="${(svgCy + 3).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="8.5" font-weight="700" fill="#FFFFFF">${tIdx + 1}</text>`
         )
         let ty = cursorY - 10
         for (const sl of stepLines) {
           page.drawText(sl, { x: marginLeft + 28, y: ty, size: 10.5, font: boldFont, color: pdfPrimary })
           svgPages[svgPages.length - 1].push(
-            `<text x="${marginLeft + 28}" y="${(pageHeight - ty).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.5" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(sl)}</text>`
+            `<text x="${marginLeft + 28}" y="${(pageHeight - ty).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.5" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(sl)}</text>`
           )
           ty -= 14.5
         }
         for (const dl of detailLines) {
           page.drawText(dl, { x: marginLeft + 28, y: ty, size: 9.5, font: regularFont, color: pdfText })
           svgPages[svgPages.length - 1].push(
-            `<text x="${marginLeft + 28}" y="${(pageHeight - ty).toFixed(1)}" font-family="${svgFontFamily}" font-size="9.5" fill="${opts.tokens.textPrimary}">${escapeXml(dl)}</text>`
+            `<text x="${marginLeft + 28}" y="${(pageHeight - ty).toFixed(1)}" font-family="${svgFontFamily}" font-size="9.5" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(dl)}</text>`
           )
           ty -= 13.5
         }
@@ -1781,8 +1807,8 @@ export async function renderDocxAndPdf(opts: {
       })
       page.drawRectangle({ x: marginLeft, y: pdfBottom, width: 3.5, height: boxH, color: pdfAccent })
       svgPages[svgPages.length - 1].push(
-        `<rect x="${marginLeft}" y="${svgTop.toFixed(1)}" width="${usableWidth}" height="${boxH.toFixed(1)}" rx="6" fill="${opts.tokens.surfaceAlt}" stroke="${opts.tokens.border}" stroke-width="0.7" />` +
-        `<rect x="${marginLeft}" y="${svgTop.toFixed(1)}" width="3.5" height="${boxH.toFixed(1)}" rx="1.5" fill="${opts.tokens.accent}" />`
+        `<rect x="${marginLeft}" y="${svgTop.toFixed(1)}" width="${usableWidth}" height="${boxH.toFixed(1)}" rx="6" fill="${escapeXml(tokens.surfaceAlt)}" stroke="${escapeXml(tokens.border)}" stroke-width="0.7" />` +
+        `<rect x="${marginLeft}" y="${svgTop.toFixed(1)}" width="3.5" height="${boxH.toFixed(1)}" rx="1.5" fill="${escapeXml(tokens.accent)}" />`
       )
       renderedLines.forEach((ln, idx) => {
         const ly = cursorY - pad - 10 - idx * 15.5
@@ -1795,8 +1821,8 @@ export async function renderDocxAndPdf(opts: {
           page.drawLine({ start: { x: bx + 4, y: by + 2.2 }, end: { x: bx + 7.2, y: by + 7 }, thickness: 1.2, color: pdfAccent })
           const sby = pageHeight - by - 9
           svgPages[svgPages.length - 1].push(
-            `<rect x="${bx}" y="${sby.toFixed(1)}" width="9" height="9" rx="2" fill="none" stroke="${opts.tokens.accent}" stroke-width="1.1" />` +
-            `<path d="M ${(bx + 2).toFixed(1)} ${(sby + 4.5).toFixed(1)} L ${(bx + 4).toFixed(1)} ${(sby + 6.8).toFixed(1)} L ${(bx + 7.2).toFixed(1)} ${(sby + 2).toFixed(1)}" fill="none" stroke="${opts.tokens.accent}" stroke-width="1.2" />`
+            `<rect x="${bx}" y="${sby.toFixed(1)}" width="9" height="9" rx="2" fill="none" stroke="${escapeXml(tokens.accent)}" stroke-width="1.1" />` +
+            `<path d="M ${(bx + 2).toFixed(1)} ${(sby + 4.5).toFixed(1)} L ${(bx + 4).toFixed(1)} ${(sby + 6.8).toFixed(1)} L ${(bx + 7.2).toFixed(1)} ${(sby + 2).toFixed(1)}" fill="none" stroke="${escapeXml(tokens.accent)}" stroke-width="1.2" />`
           )
         }
         page.drawText(ln.text, {
@@ -1807,7 +1833,7 @@ export async function renderDocxAndPdf(opts: {
           color: ln.bold ? pdfPrimary : pdfText
         })
         svgPages[svgPages.length - 1].push(
-          `<text x="${textX}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="${ln.bold ? 10.5 : 10}" font-weight="${ln.bold ? '700' : '400'}" fill="${ln.bold ? opts.tokens.primary : opts.tokens.textPrimary}">${escapeXml(ln.text)}</text>`
+          `<text x="${textX}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="${ln.bold ? 10.5 : 10}" font-weight="${ln.bold ? '700' : '400'}" fill="${ln.bold ? escapeXml(tokens.primary) : escapeXml(tokens.textPrimary)}">${escapeXml(ln.text)}</text>`
         )
       })
       cursorY -= boxH + 16
@@ -1827,7 +1853,7 @@ export async function renderDocxAndPdf(opts: {
         if (idx === 0) {
           page.drawCircle({ x: marginLeft + 4, y: cursorY + 3.5, size: 2.2, color: pdfAccent })
           svgPages[svgPages.length - 1].push(
-            `<circle cx="${marginLeft + 4}" cy="${(pageHeight - (cursorY + 3.5)).toFixed(1)}" r="2.2" fill="${opts.tokens.accent}" />`
+            `<circle cx="${marginLeft + 4}" cy="${(pageHeight - (cursorY + 3.5)).toFixed(1)}" r="2.2" fill="${escapeXml(tokens.accent)}" />`
           )
         }
         if (idx === 0 && termPrefix && ln.startsWith(termPrefix)) {
@@ -1838,12 +1864,12 @@ export async function renderDocxAndPdf(opts: {
             page.drawText(rest, { x: marginLeft + 14 + tw, y: cursorY, size: 10.2, font: regularFont, color: pdfText })
           }
           svgPages[svgPages.length - 1].push(
-            `<text x="${marginLeft + 14}" y="${(pageHeight - cursorY + 10.2).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.2" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(termPrefix)}<tspan font-weight="400" fill="${opts.tokens.textPrimary}">${escapeXml(rest)}</tspan></text>`
+            `<text x="${marginLeft + 14}" y="${(pageHeight - cursorY + 10.2).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.2" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(termPrefix)}<tspan font-weight="400" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(rest)}</tspan></text>`
           )
         } else {
           page.drawText(ln, { x: marginLeft + 14, y: cursorY, size: 10.2, font: regularFont, color: pdfText })
           svgPages[svgPages.length - 1].push(
-            `<text x="${marginLeft + 14}" y="${(pageHeight - cursorY + 10.2).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.2" fill="${opts.tokens.textPrimary}">${escapeXml(ln)}</text>`
+            `<text x="${marginLeft + 14}" y="${(pageHeight - cursorY + 10.2).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.2" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(ln)}</text>`
           )
         }
         cursorY -= lineH
@@ -1883,8 +1909,8 @@ export async function renderDocxAndPdf(opts: {
       })
       page.drawRectangle({ x: marginLeft, y: pdfBottom, width: 3.5, height: boxH, color: pdfAccent })
       svgPages[svgPages.length - 1].push(
-        `<rect x="${marginLeft}" y="${svgTop.toFixed(1)}" width="${usableWidth}" height="${boxH.toFixed(1)}" rx="6" fill="${opts.tokens.surfaceAlt}" stroke="${opts.tokens.border}" stroke-width="0.7" />` +
-        `<rect x="${marginLeft}" y="${svgTop.toFixed(1)}" width="3.5" height="${boxH.toFixed(1)}" rx="1.5" fill="${opts.tokens.accent}" />`
+        `<rect x="${marginLeft}" y="${svgTop.toFixed(1)}" width="${usableWidth}" height="${boxH.toFixed(1)}" rx="6" fill="${escapeXml(tokens.surfaceAlt)}" stroke="${escapeXml(tokens.border)}" stroke-width="0.7" />` +
+        `<rect x="${marginLeft}" y="${svgTop.toFixed(1)}" width="3.5" height="${boxH.toFixed(1)}" rx="1.5" fill="${escapeXml(tokens.accent)}" />`
       )
       styledLines.forEach((line, idx) => {
         const ly = cursorY - pad - 10 - idx * 15
@@ -1896,7 +1922,7 @@ export async function renderDocxAndPdf(opts: {
           color: line.bold ? pdfPrimary : pdfText
         })
         svgPages[svgPages.length - 1].push(
-          `<text x="${marginLeft + pad + 4}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="10" font-weight="${line.bold ? '700' : '400'}" fill="${line.bold ? opts.tokens.primary : opts.tokens.textPrimary}">${escapeXml(line.text)}</text>`
+          `<text x="${marginLeft + pad + 4}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="10" font-weight="${line.bold ? '700' : '400'}" fill="${line.bold ? escapeXml(tokens.primary) : escapeXml(tokens.textPrimary)}">${escapeXml(line.text)}</text>`
         )
       })
       cursorY -= boxH + 16
@@ -1911,7 +1937,7 @@ export async function renderDocxAndPdf(opts: {
       if (cursorY - blockH < marginBottom) startNewPage()
       page.drawRectangle({ x: marginLeft + 10, y: cursorY - blockH + 5, width: 2, height: blockH - 6, color: pdfAccent })
       svgPages[svgPages.length - 1].push(
-        `<rect x="${marginLeft + 10}" y="${(pageHeight - cursorY - 1).toFixed(1)}" width="2" height="${(blockH - 6).toFixed(1)}" fill="${opts.tokens.accent}" />`
+        `<rect x="${marginLeft + 10}" y="${(pageHeight - cursorY - 1).toFixed(1)}" width="2" height="${(blockH - 6).toFixed(1)}" fill="${escapeXml(tokens.accent)}" />`
       )
       lines.forEach((line, idx) => {
         const ly = cursorY - 6 - idx * lineH
@@ -1923,7 +1949,7 @@ export async function renderDocxAndPdf(opts: {
           color: pdfMuted
         })
         svgPages[svgPages.length - 1].push(
-          `<text x="${marginLeft + 20}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="9.8" fill="${opts.tokens.textMuted}">${escapeXml(line)}</text>`
+          `<text x="${marginLeft + 20}" y="${(pageHeight - ly).toFixed(1)}" font-family="${svgFontFamily}" font-size="9.8" fill="${escapeXml(tokens.textMuted)}">${escapeXml(line)}</text>`
         )
       })
       cursorY -= blockH + 8
@@ -1956,7 +1982,7 @@ export async function renderDocxAndPdf(opts: {
         color: isHeading ? pdfPrimary : pdfText
       })
       svgPages[svgPages.length - 1].push(
-        `<text x="${marginLeft + indent}" y="${svgY.toFixed(1)}" font-family="${svgFontFamily}" font-size="${fontSize}" font-weight="${isHeading ? '700' : '400'}" fill="${isHeading ? opts.tokens.primary : opts.tokens.textPrimary}">${escapeXml(line)}</text>`
+        `<text x="${marginLeft + indent}" y="${svgY.toFixed(1)}" font-family="${svgFontFamily}" font-size="${fontSize}" font-weight="${isHeading ? '700' : '400'}" fill="${isHeading ? escapeXml(tokens.primary) : escapeXml(tokens.textPrimary)}">${escapeXml(line)}</text>`
       )
       cursorY -= lineHeight
       currentUsedY += lineHeight
@@ -1972,12 +1998,12 @@ export async function renderDocxAndPdf(opts: {
     let ty = pageHeight - marginTop
     tocPage.drawText(pendingToc.heading, { x: marginLeft, y: ty, size: 19, font: boldFont, color: pdfPrimary })
     tocSvg.push(
-      `<text x="${marginLeft}" y="${(pageHeight - ty + 19).toFixed(1)}" font-family="${svgFontFamily}" font-size="19" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(pendingToc.heading)}</text>`
+      `<text x="${marginLeft}" y="${(pageHeight - ty + 19).toFixed(1)}" font-family="${svgFontFamily}" font-size="19" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(pendingToc.heading)}</text>`
     )
     ty -= 14
     tocPage.drawRectangle({ x: marginLeft, y: ty, width: 52, height: 2.8, color: pdfAccent })
     tocSvg.push(
-      `<rect x="${marginLeft}" y="${(pageHeight - ty).toFixed(1)}" width="52" height="2.8" rx="1.2" fill="${opts.tokens.accent}" />`
+      `<rect x="${marginLeft}" y="${(pageHeight - ty).toFixed(1)}" width="52" height="2.8" rx="1.2" fill="${escapeXml(tokens.accent)}" />`
     )
     ty -= 28
 
@@ -2012,12 +2038,12 @@ export async function renderDocxAndPdf(opts: {
         tocPage.drawText(pageStr, { x: marginLeft + usableWidth - pw - 10, y: boxBottom + 9, size: 9.5, font: boldFont, color: pdfAccent })
       }
       tocSvg.push(
-        `<rect x="${marginLeft}" y="${(pageHeight - ty - 1).toFixed(1)}" width="${usableWidth}" height="${(rowH - 5).toFixed(1)}" rx="5" fill="${opts.tokens.surfaceAlt}" stroke="${opts.tokens.border}" stroke-width="0.6" />` +
-        `<rect x="${marginLeft + 6}" y="${(pageHeight - ty + 3).toFixed(1)}" width="${badgeW}" height="${(rowH - 13).toFixed(1)}" rx="3" fill="${opts.tokens.primary}" />` +
+        `<rect x="${marginLeft}" y="${(pageHeight - ty - 1).toFixed(1)}" width="${usableWidth}" height="${(rowH - 5).toFixed(1)}" rx="5" fill="${escapeXml(tokens.surfaceAlt)}" stroke="${escapeXml(tokens.border)}" stroke-width="0.6" />` +
+        `<rect x="${marginLeft + 6}" y="${(pageHeight - ty + 3).toFixed(1)}" width="${badgeW}" height="${(rowH - 13).toFixed(1)}" rx="3" fill="${escapeXml(tokens.primary)}" />` +
         `<text x="${marginLeft + 6 + badgeW / 2}" y="${(pageHeight - ty + 14.5).toFixed(1)}" text-anchor="middle" font-family="${svgFontFamily}" font-size="9" font-weight="700" fill="#FFFFFF">${escapeXml(badgeStr)}</text>` +
-        `<text x="${marginLeft + 44}" y="${(pageHeight - ty + 15).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.5" fill="${opts.tokens.textPrimary}">${escapeXml(labelText)}</text>` +
+        `<text x="${marginLeft + 44}" y="${(pageHeight - ty + 15).toFixed(1)}" font-family="${svgFontFamily}" font-size="10.5" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(labelText)}</text>` +
         (pageStr
-          ? `<text x="${marginLeft + usableWidth - 10}" y="${(pageHeight - ty + 15).toFixed(1)}" text-anchor="end" font-family="${svgFontFamily}" font-size="9.5" font-weight="700" fill="${opts.tokens.accent}">${escapeXml(pageStr)}</text>`
+          ? `<text x="${marginLeft + usableWidth - 10}" y="${(pageHeight - ty + 15).toFixed(1)}" text-anchor="end" font-family="${svgFontFamily}" font-size="9.5" font-weight="700" fill="${escapeXml(tokens.accent)}">${escapeXml(pageStr)}</text>`
           : '')
       )
       ty -= rowH + 4
@@ -2035,18 +2061,21 @@ export async function renderDocxAndPdf(opts: {
       color: pdfPrimary
     })
     svgPages[svgPages.length - 1].push(
-      `<text x="${marginLeft}" y="${anexosSvgY.toFixed(1)}" font-family="Inter, sans-serif" font-size="13" font-weight="700" fill="${opts.tokens.primary}">${escapeXml(attachmentsHeading)}</text>`
+      `<text x="${marginLeft}" y="${anexosSvgY.toFixed(1)}" font-family="Inter, sans-serif" font-size="13" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(attachmentsHeading)}</text>`
     )
     cursorY -= 24
     currentUsedY += 24
 
     for (const att of validAttachments) {
       try {
-        const match = /^data:image\/(png|jpe?g);base64,(.+)$/i.exec(att.base64)
-        if (!match) continue
-        const imgBytes = Buffer.from(match[2], 'base64')
+        const parsedAtt = parseImageDataUrl(att.base64, {
+          maxChars: MAX_IMAGE_DATA_URL_CHARS,
+          allowedMimes: ['png', 'jpg', 'jpeg']
+        })
+        if (!parsedAtt) continue
+        const imgBytes = Buffer.from(parsedAtt.base64, 'base64')
         const embedded =
-          match[1].toLowerCase() === 'png' ? await pdfDoc.embedPng(imgBytes) : await pdfDoc.embedJpg(imgBytes)
+          parsedAtt.mime === 'png' ? await pdfDoc.embedPng(imgBytes) : await pdfDoc.embedJpg(imgBytes)
         const scale = Math.min(usableWidth / embedded.width, 220 / embedded.height, 1)
         const drawW = embedded.width * scale
         const drawH = embedded.height * scale
@@ -2065,7 +2094,7 @@ export async function renderDocxAndPdf(opts: {
         const capRgb = hexRgb01('64748B')
         page.drawText(capText, { x: capX, y: cursorY, size: 9, font: regularFont, color: rgb(capRgb.r, capRgb.g, capRgb.b) })
         svgPages[svgPages.length - 1].push(
-          `<text x="${(marginLeft + usableWidth / 2).toFixed(1)}" y="${(pageHeight - cursorY + 9).toFixed(1)}" text-anchor="middle" font-family="Inter, sans-serif" font-size="9" fill="${opts.tokens.textMuted}">${escapeXml(capText)}</text>`
+          `<text x="${(marginLeft + usableWidth / 2).toFixed(1)}" y="${(pageHeight - cursorY + 9).toFixed(1)}" text-anchor="middle" font-family="Inter, sans-serif" font-size="9" fill="${escapeXml(tokens.textMuted)}">${escapeXml(capText)}</text>`
         )
         cursorY -= 22
         currentUsedY += drawH + 36
@@ -2082,12 +2111,12 @@ export async function renderDocxAndPdf(opts: {
     overflowChars: 0
   })
 
-  const { report } = runVisualQA({ tokens: opts.tokens, pages: qaMetrics, autoRepair: true, locale: normalizeLocale(opts.locale) })
+  const { report } = runVisualQA({ tokens: tokens, pages: qaMetrics, autoRepair: true, locale: normalizeLocale(opts.locale) })
 
   // Draw page numbers and running header/footer on the actual PDF pages
   const allPdfPages = pdfDoc.getPages()
   const totalPdfPages = allPdfPages.length
-  const mutedPdfRgb = hexRgb01(opts.tokens.textMuted)
+  const mutedPdfRgb = hexRgb01(tokens.textMuted)
   const pdfMutedColor = rgb(mutedPdfRgb.r, mutedPdfRgb.g, mutedPdfRgb.b)
   const fitHeaderText = (raw: string, font: PDFFont, maxW: number): string => {
     const clean = toWinAnsiSafe(raw).trim()
@@ -2197,20 +2226,20 @@ export async function renderDocxAndPdf(opts: {
   // Enrich cover, numeric tables, timelines and concept maps with crisp PNG visual graphics
   for (const b of blocks) {
     if (b.kind === 'cover') {
-      b.coverIllustrationPng = (await renderCoverIllustrationPng(opts.tokens)) || undefined
+      b.coverIllustrationPng = (await renderCoverIllustrationPng(tokens)) || undefined
     } else if (b.kind === 'table' && b.headers && b.rows) {
-      b.chartPngDataUrl = (await maybeRenderTableBarChartPng(b.headers, b.rows, opts.tokens, opts.locale)) || undefined
+      b.chartPngDataUrl = (await maybeRenderTableBarChartPng(b.headers, b.rows, tokens, opts.locale)) || undefined
     } else if (b.kind === 'timeline' && Array.isArray(b.timelineItems)) {
-      b.diagramPngDataUrl = (await maybeRenderFlowDiagramPng(b.timelineItems, opts.tokens)) || undefined
+      b.diagramPngDataUrl = (await maybeRenderFlowDiagramPng(b.timelineItems, tokens)) || undefined
     } else if (b.kind === 'concept_map' && Array.isArray(b.options)) {
-      b.diagramPngDataUrl = (await renderConceptMapPng(b.text || '', b.options, opts.tokens)) || undefined
+      b.diagramPngDataUrl = (await renderConceptMapPng(b.text || '', b.options, tokens)) || undefined
     }
   }
 
   const htmlSource = buildDocumentHtml({
     toolId: opts.toolId,
     template: opts.template,
-    tokens: opts.tokens,
+    tokens: tokens,
     blocks,
     data: opts.data,
     brandKit: opts.brandKit,
@@ -2222,7 +2251,7 @@ export async function renderDocxAndPdf(opts: {
     ? await renderHtmlWithPaginatedToc({
       toolId: opts.toolId,
       template: opts.template,
-      tokens: opts.tokens,
+      tokens: tokens,
       blocks,
       data: opts.data,
       brandKit: opts.brandKit,
@@ -2261,7 +2290,7 @@ export async function renderDocxAndPdf(opts: {
               : pageWidth - marginRight - logoW - 8
           : baseX
       parts.push(
-        `<text x="${textX.toFixed(1)}" y="${yTop + 14}" text-anchor="${anchor}" font-family="Inter, sans-serif" font-size="9" fill="${opts.tokens.textMuted}">${escapeXml(headerText)}</text>`
+        `<text x="${textX.toFixed(1)}" y="${yTop + 14}" text-anchor="${anchor}" font-family="Inter, sans-serif" font-size="9" fill="${escapeXml(tokens.textMuted)}">${escapeXml(headerText)}</text>`
       )
     }
     return parts.join('')
@@ -2300,7 +2329,7 @@ export async function renderDocxAndPdf(opts: {
             : pageWidth - marginRight - logoW - 8
         : baseX
     parts.push(
-      `<text x="${textX.toFixed(1)}" y="${yBottom}" text-anchor="${anchor}" font-family="Inter, sans-serif" font-size="9" fill="${opts.tokens.textMuted}">${escapeXml(label)}</text>`
+      `<text x="${textX.toFixed(1)}" y="${yBottom}" text-anchor="${anchor}" font-family="Inter, sans-serif" font-size="9" fill="${escapeXml(tokens.textMuted)}">${escapeXml(label)}</text>`
     )
     return parts.join('')
   }
@@ -2320,20 +2349,20 @@ export async function renderDocxAndPdf(opts: {
     }
     if (preset === 'executive' || preset === 'modern') {
       return idx === 0
-        ? `<rect x="${marginLeft}" y="52" width="64" height="2.5" rx="1.25" fill="${opts.tokens.accent}"/>`
+        ? `<rect x="${marginLeft}" y="52" width="64" height="2.5" rx="1.25" fill="${escapeXml(tokens.accent)}"/>`
         : ''
     }
     if (preset === 'editorial') {
-      return `<rect x="${marginLeft}" y="38" width="${usableWidth}" height="1" fill="${opts.tokens.border}"/>`
+      return `<rect x="${marginLeft}" y="38" width="${usableWidth}" height="1" fill="${escapeXml(tokens.border)}"/>`
     }
     if (preset === 'whiteboard' || preset === 'playful') {
-      return `<rect x="18" y="18" width="${pageWidth - 36}" height="${pageHeight - 36}" rx="12" fill="none" stroke="${opts.tokens.accent}" stroke-width="1" stroke-dasharray="6 4" opacity="0.45"/>`
+      return `<rect x="18" y="18" width="${pageWidth - 36}" height="${pageHeight - 36}" rx="12" fill="none" stroke="${escapeXml(tokens.accent)}" stroke-width="1" stroke-dasharray="6 4" opacity="0.45"/>`
     }
     return ''
   }
   const previewSvgs = svgPages.map(
     (els, idx) =>
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${pageWidth} ${pageHeight}" width="100%" style="background:${opts.tokens.surface}"><rect x="0" y="0" width="${pageWidth}" height="${pageHeight}" fill="${opts.tokens.surface}" stroke="${opts.tokens.border}" stroke-width="1"/>${buildPresetDecorSvg(idx)}${headerSvgMarkup}${els.join('')}${idx === 0 && hasCoverPage ? '' : buildFooterSvg(idx, svgPages.length)}</svg>`
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${pageWidth} ${pageHeight}" width="100%" style="background:${escapeXml(tokens.surface)}"><rect x="0" y="0" width="${pageWidth}" height="${pageHeight}" fill="${escapeXml(tokens.surface)}" stroke="${escapeXml(tokens.border)}" stroke-width="1"/>${buildPresetDecorSvg(idx)}${headerSvgMarkup}${els.join('')}${idx === 0 && hasCoverPage ? '' : buildFooterSvg(idx, svgPages.length)}</svg>`
   )
 
   return { docxBuffer, pdfBuffer, previewSvgs, qaReport: report }
