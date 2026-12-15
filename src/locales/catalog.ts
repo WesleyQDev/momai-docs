@@ -449,6 +449,20 @@ export const CATALOG: DocsCatalog = {
     de: 'Noch keine Quellen hinzugefügt.',
     it: 'Nessuna fonte aggiunta.'
   },
+  'Nenhuma fonte adicionada': {
+    'en-US': 'No sources added',
+    es: 'Ninguna fuente añadida',
+    fr: 'Aucune source ajoutée',
+    de: 'Keine Quellen hinzugefügt',
+    it: 'Nessuna fonte aggiunta'
+  },
+  'Ver fontes selecionadas': {
+    'en-US': 'View selected sources',
+    es: 'Ver fuentes seleccionadas',
+    fr: 'Voir les sources sélectionnées',
+    de: 'Ausgewählte Quellen anzeigen',
+    it: 'Vedi fonti selezionate'
+  },
   'Converse com as suas fontes': {
     'en-US': 'Chat with your sources',
     es: 'Conversa con tus fuentes',
@@ -588,6 +602,13 @@ export const CATALOG: DocsCatalog = {
     fr: 'terminé',
     de: 'abgeschlossen',
     it: 'completato'
+  },
+  'Concluído': {
+    'en-US': 'Completed',
+    es: 'Completado',
+    fr: 'Terminé',
+    de: 'Abgeschlossen',
+    it: 'Completato'
   },
   'Prévia': {
     'en-US': 'Preview',
@@ -791,6 +812,34 @@ export const CATALOG: DocsCatalog = {
     fr: 'Appliquer la révision',
     de: 'Überarbeitung anwenden',
     it: 'Applica revisione'
+  },
+  'Revisão': {
+    'en-US': 'Revision',
+    es: 'Revisión',
+    fr: 'Révision',
+    de: 'Überarbeitung',
+    it: 'Revisione'
+  },
+  'Aplicando revisão...': {
+    'en-US': 'Applying revision...',
+    es: 'Aplicando revisión...',
+    fr: 'Application de la révision...',
+    de: 'Überarbeitung wird angewendet...',
+    it: 'Applicazione della revisione...'
+  },
+  'Documento atualizado': {
+    'en-US': 'Document updated',
+    es: 'Documento actualizado',
+    fr: 'Document mis à jour',
+    de: 'Dokument aktualisiert',
+    it: 'Documento aggiornato'
+  },
+  '{title} foi revisado no MomAI Docs.': {
+    'en-US': '{title} was revised in MomAI Docs.',
+    es: '{title} fue revisado en MomAI Docs.',
+    fr: '{title} a été révisé dans MomAI Docs.',
+    de: '{title} wurde in MomAI Docs überarbeitet.',
+    it: '{title} è stato rivisto in MomAI Docs.'
   },
   'Somente fontes': {
     'en-US': 'Sources only',
@@ -2283,6 +2332,13 @@ export const CATALOG: DocsCatalog = {
     de: 'Glossar',
     it: 'Glossario'
   },
+  'Glossário & Referências': {
+    'en-US': 'Glossary & References',
+    es: 'Glosario & Referencias',
+    fr: 'Glossaire et références',
+    de: 'Glossar und Literaturverzeichnis',
+    it: 'Glossario e riferimenti'
+  },
   'Referências': {
     'en-US': 'References',
     es: 'Referencias',
@@ -2458,14 +2514,6 @@ export const CATALOG: DocsCatalog = {
     de: 'MomAI Docs-Video',
     it: 'Video MomAI Docs'
   },
-  'Mapa Mental': {
-    'en-US': 'Mind Map',
-    es: 'Mapa mental',
-    fr: 'Carte mentale',
-    de: 'Mindmap',
-    it: 'Mappa mentale'
-  },
-
   // Runtime and validation errors
   'Analise os anexos enviados.': {
     'en-US': 'Analyze the attached files.',
@@ -2585,13 +2633,6 @@ export const CATALOG: DocsCatalog = {
     fr: 'Saisissez une instruction d’affinage.',
     de: 'Geben Sie eine Verfeinerungsanweisung ein.',
     it: 'Inserisci un’istruzione di rifinitura.'
-  },
-  'Pacote .momai-docs inválido.': {
-    'en-US': 'Invalid .momai-docs package.',
-    es: 'Paquete .momai-docs no válido.',
-    fr: 'Paquet .momai-docs invalide.',
-    de: 'Ungültiges .momai-docs-Paket.',
-    it: 'Pacchetto .momai-docs non valido.'
   },
   'URL inválida ou endereço privado/local bloqueado por segurança.': {
     'en-US': 'Invalid URL or private/local address blocked for security.',
@@ -3292,12 +3333,5 @@ export const CATALOG: DocsCatalog = {
     fr: 'Voir la note finale',
     de: 'Endnote ansehen',
     it: 'Vedi voto finale'
-  },
-  'Explicação': {
-    'en-US': 'Explanation',
-    es: 'Explicación',
-    fr: 'Explication',
-    de: 'Erklärung',
-    it: 'Spiegazione'
   }
 }

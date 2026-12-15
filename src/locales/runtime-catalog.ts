@@ -354,7 +354,7 @@ export const RUNTIME_CATALOG: DocsCatalog = {
   'Pacote .momai-docs inválido.': {
     'en-US': 'Invalid .momai-docs package.',
     es: 'Paquete .momai-docs no válido.',
-    fr: 'Package .momai-docs invalide.',
+    fr: 'Paquet .momai-docs invalide.',
     de: 'Ungültiges .momai-docs-Paket.',
     it: 'Pacchetto .momai-docs non valido.'
   },
@@ -553,5 +553,96 @@ export const RUNTIME_CATALOG: DocsCatalog = {
     fr: 'Diagramme',
     de: 'Diagramm',
     it: 'Diagramma'
+  },
+  'Resumo Profissional': {
+    'en-US': 'Professional summary',
+    es: 'Resumen profesional',
+    fr: 'Résumé professionnel',
+    de: 'Berufliche Zusammenfassung',
+    it: 'Riepilogo professionale'
+  },
+  'Experiência Profissional': {
+    'en-US': 'Professional experience',
+    es: 'Experiencia profesional',
+    fr: 'Expérience professionnelle',
+    de: 'Berufserfahrung',
+    it: 'Esperienza professionale'
+  },
+  'Competências': {
+    'en-US': 'Skills',
+    es: 'Competencias',
+    fr: 'Compétences',
+    de: 'Kompetenzen',
+    it: 'Competenze'
+  },
+  'Qualificação das Partes': {
+    'en-US': 'Qualification of the parties',
+    es: 'Calificación de las partes',
+    fr: 'Qualification des parties',
+    de: 'Qualifikation der Parteien',
+    it: 'Qualificazione delle parti'
+  },
+  'Objetivos de Aprendizagem': {
+    'en-US': 'Learning objectives',
+    es: 'Objetivos de aprendizaje',
+    fr: 'Objectifs d’apprentissage',
+    de: 'Lernziele',
+    it: 'Obiettivi di apprendimento'
+  },
+  'Deliberações': {
+    'en-US': 'Decisions',
+    es: 'Deliberaciones',
+    fr: 'Décisions',
+    de: 'Beschlüsse',
+    it: 'Deliberazioni'
+  },
+  'Plano de Ação': {
+    'en-US': 'Action plan',
+    es: 'Plan de acción',
+    fr: 'Plan d’action',
+    de: 'Aktionsplan',
+    it: 'Piano d’azione'
+  },
+  'Ação': {
+    'en-US': 'Action',
+    es: 'Acción',
+    fr: 'Action',
+    de: 'Aktion',
+    it: 'Azione'
+  },
+  'Responsável': {
+    'en-US': 'Responsible',
+    es: 'Responsable',
+    fr: 'Responsable',
+    de: 'Verantwortlich',
+    it: 'Responsabile'
+  },
+  'Prazo': {
+    'en-US': 'Deadline',
+    es: 'Plazo',
+    fr: 'Échéance',
+    de: 'Frist',
+    it: 'Scadenza'
+  },
+  'Recursos': {
+    'en-US': 'Resources',
+    es: 'Recursos',
+    fr: 'Ressources',
+    de: 'Ressourcen',
+    it: 'Risorse'
+  },
+  'Avaliação': {
+    'en-US': 'Assessment',
+    es: 'Evaluación',
+    fr: 'Évaluation',
+    de: 'Bewertung',
+    it: 'Valutazione'
+  },
+  'Perfeito! Iniciei a geração no Estúdio. Você pode acompanhar o progresso na seção Gerados.': {
+    'en-US': 'Perfect! I started generation in the Studio. You can track the progress in the Generated section.',
+    es: '¡Perfecto! Inicié la generación en el Estudio. Puedes seguir el progreso en la sección Generados.',
+    fr: 'Parfait ! J’ai lancé la génération dans le Studio. Vous pouvez suivre la progression dans la section Générés.',
+    de: 'Perfekt! Ich habe die Generierung im Studio gestartet. Sie können den Fortschritt im Bereich „Erstellt“ verfolgen.',
+    it: 'Perfetto! Ho avviato la generazione nello Studio. Puoi seguire l’avanzamento nella sezione Generati.'
   }
 }

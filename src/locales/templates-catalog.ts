@@ -615,10 +615,10 @@ export const TEMPLATES_CATALOG: Record<string, Record<string, string>> = {
     it: 'Struttura di ambito, consegne, cronoprogramma e investimento preservando l’identità visiva.'
   },
   'Detecta e preenche automaticamente lacunas (____, {{campo}}, tabelas) do arquivo timbrado.': {
-    'en-US': 'Detects and fills blanks (____, {{field}}, tables) in the letterhead file automatically.',
+    'en-US': 'Detects and fills blanks (____, {{campo}}, tables) in the letterhead file automatically.',
     es: 'Detecta y rellena automáticamente huecos (____, {{campo}}, tablas) del archivo membretado.',
-    fr: 'Détecte et remplit automatiquement les champs (____, {{champ}}, tableaux) du fichier à en-tête.',
-    de: 'Erkennt und füllt Lücken (____, {{feld}}, Tabellen) in der Briefkopfdatei automatisch.',
+    fr: 'Détecte et remplit automatiquement les champs (____, {{campo}}, tableaux) du fichier à en-tête.',
+    de: 'Erkennt und füllt Lücken (____, {{campo}}, Tabellen) in der Briefkopfdatei automatisch.',
     it: 'Rileva e compila automaticamente gli spazi (____, {{campo}}, tabelle) del file intestato.'
   },
   'Design corporativo limpo com alta legibilidade, cards de métricas e gráficos nativos.': {
@@ -825,11 +825,11 @@ export const TEMPLATES_CATALOG: Record<string, Record<string, string>> = {
     it: 'Registro formale di partecipanti, decisioni e responsabili.'
   },
   'Cláusulas numeradas organizadas por objeto, obrigações, prazo e foro.': {
-    'en-US': 'Numbered clauses organized by purpose, obligations, term and jurisdiction.',
+    'en-US': 'Numbered clauses organized by subject, obligations, term, and jurisdiction.',
     es: 'Cláusulas numeradas organizadas por objeto, obligaciones, plazo y fuero.',
     fr: 'Clauses numérotées organisées par objet, obligations, durée et juridiction.',
     de: 'Nummerierte Klauseln nach Gegenstand, Pflichten, Laufzeit und Gerichtsstand.',
-    it: 'Clausole numerate organizzate per oggetto, obblighi, termine e foro.'
+    it: 'Clausole numerate organizzate per oggetto, obblighi, durata e foro.'
   },
   'Perguntas frequentes agrupadas por categoria.': {
     'en-US': 'Frequently asked questions grouped by category.',
