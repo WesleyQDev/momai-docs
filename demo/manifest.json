@@ -85,5 +85,76 @@
     { "method": "POST", "path": "/export", "tool": "docs_artifact_export" },
     { "method": "POST", "path": "/demo-chat", "tool": "docs_demo_chat" }
   ],
-  "tools": []
+  "tools": [
+  {
+    "name": "docs_route_projects",
+    "description": "Internal UI command (docs_route_projects).",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "docs_project_manage",
+    "description": "Internal UI command (docs_project_manage).",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "docs_templates_list",
+    "description": "Internal UI command (docs_templates_list).",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "docs_artifact_generate",
+    "description": "Internal UI command (docs_artifact_generate).",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "docs_route_artifacts",
+    "description": "Internal UI command (docs_route_artifacts).",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "docs_artifact_export",
+    "description": "Internal UI command (docs_artifact_export).",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "docs_demo_chat",
+    "description": "Internal UI command (docs_demo_chat).",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  }
+]
 }

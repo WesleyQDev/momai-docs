@@ -203,6 +203,7 @@
   "tools": [
     {
       "name": "docs_project_manage",
+      "permission": "allow",
       "description": "Creates, lists, opens, updates, deletes, exports, or imports isolated MomAI Docs projects (each project maintains its own sources, history, and artifacts).",
       "parameters": {
         "type": "object",
@@ -223,6 +224,7 @@
     },
     {
       "name": "docs_source_add",
+      "permission": "allow",
       "description": "Adds a source of truth to the project (PDF/DOCX/PPTX/XLSX/CSV/TXT/MD/image/audio file, web URL, YouTube link, or pasted text) and runs ingestion and indexing.",
       "parameters": {
         "type": "object",
@@ -246,6 +248,7 @@
     },
     {
       "name": "docs_source_discover",
+      "permission": "allow",
       "description": "Searches the web and YouTube for sources on a topic, classifies reliability, removes duplicates, and returns summarized suggestions for user approval.",
       "parameters": {
         "type": "object",
@@ -261,6 +264,7 @@
     },
     {
       "name": "docs_source_query",
+      "permission": "allow",
       "description": "Answers a question or retrieves passages from the active project sources using hybrid search (Gemma Embedding + FTS5) with traceable citations.",
       "parameters": {
         "type": "object",
@@ -286,6 +290,7 @@
     },
     {
       "name": "docs_templates_list",
+      "permission": "allow",
       "description": "Lists available tools and templates (including categories, languages, slot schemas, and license information).",
       "parameters": {
         "type": "object",
@@ -307,6 +312,7 @@
     },
     {
       "name": "docs_artifact_generate",
+      "permission": "allow",
       "description": "Generates a document, presentation, letterhead, podcast, explainer video, spreadsheet, flashcards, or mind map grounded in the project sources.",
       "parameters": {
         "type": "object",
@@ -348,6 +354,7 @@
     },
     {
       "name": "docs_artifact_refine",
+      "permission": "allow",
       "description": "Refines a generated artifact based on instructions (e.g., make it more formal, replace slide 3, expand chapter 2) or reverts to a previous version.",
       "parameters": {
         "type": "object",
@@ -363,6 +370,7 @@
     },
     {
       "name": "docs_artifact_export",
+      "permission": "allow",
       "description": "Exports a finished artifact in the selected format (docx, pdf, pptx, xlsx, mp3, wav, mp4, srt, csv, anki, svg, png, md, html).",
       "parameters": {
         "type": "object",
@@ -372,6 +380,56 @@
           "format": { "type": "string", "enum": ["docx", "pdf", "pptx", "xlsx", "mp3", "wav", "mp4", "srt", "csv", "anki", "svg", "png", "jpg", "md", "html"] }
         }
       }
+    },
+    {
+      "name": "docs_route_projects",
+      "description": "Internal UI command (docs_route_projects).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "docs_route_sources",
+      "description": "Internal UI command (docs_route_sources).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "docs_route_artifacts",
+      "description": "Internal UI command (docs_route_artifacts).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "docs_route_brand_kits",
+      "description": "Internal UI command (docs_route_brand_kits).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "docs_route_diagnostics",
+      "description": "Internal UI command (docs_route_diagnostics).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
     }
   ]
 }
