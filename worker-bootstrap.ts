@@ -112,6 +112,11 @@ export function createWorkerBootstrap(options: WorkerBootstrapOptions): WorkerBo
  */
 export function shouldStartWorkerEntry(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.VITEST || env.NODE_ENV === 'test') return false
+  // Host-spawned workers (worker_threads bootstrap or child_process.fork)
+  // always expose process.send for the IPC channel. Source-loaded ESM workers
+  // (symlink dev mode) have no require.main/module, so process.send is the
+  // reliable entry signal here.
+  if (typeof process !== 'undefined' && typeof process.send === 'function') return true
   try {
     if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main) {
       return require.main === module

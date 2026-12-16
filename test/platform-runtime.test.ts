@@ -79,10 +79,17 @@ describe('shared worker bootstrap', () => {
     )
   })
 
-  it('guards bootstrap in tests and when imported as a module', () => {
+  it('guards bootstrap in tests and when imported as a module', async () => {
     expect(shouldStartWorkerEntry({ VITEST: '1' } as NodeJS.ProcessEnv)).toBe(false)
     expect(shouldStartWorkerEntry({ NODE_ENV: 'test' } as NodeJS.ProcessEnv)).toBe(false)
-    expect(shouldStartWorkerEntry({} as NodeJS.ProcessEnv)).toBe(false)
+    await withPatchedSend(undefined, () => {
+      expect(shouldStartWorkerEntry({} as NodeJS.ProcessEnv)).toBe(false)
+    })
+    await withPatchedSend(() => true, () => {
+      // Host-spawned workers (thread bootstrap or fork) always provide process.send.
+      expect(shouldStartWorkerEntry({} as NodeJS.ProcessEnv)).toBe(true)
+      expect(shouldStartWorkerEntry({ VITEST: '1' } as NodeJS.ProcessEnv)).toBe(false)
+    })
   })
 
   it('importing runtime.ts has no side effects and does not duplicate handlers', async () => {
