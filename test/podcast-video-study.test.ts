@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { selectDynamicVoicePair, renderPodcastArtifact, buildSilenceWav } from '../src/core/engines/podcast-engine.ts'
-import { renderSceneSvg, renderVideoArtifact } from '../src/core/engines/video-engine.ts'
+import { buildVideoMotionScene, renderSceneSvg, renderVideoArtifact } from '../src/core/engines/video-engine.ts'
 import { ensureVideoStoryboard, resolveVideoAspectRatio } from '../src/core/engines/video-storyboard.ts'
 import { buildSlotFillPrompt } from '../src/core/llm/prompts/v1/index.ts'
 import {
@@ -189,6 +189,36 @@ describe('Podcast, Video SVG & Study/Data Engines', () => {
       'Segundo ponto importante claro.'
     ])
     expect(normalized.scenes[2].items).toHaveLength(2)
+  })
+
+  it('builds layered motion scenes with ambience and staggered kinetic reveals', () => {
+    const tokens = templateRegistry.getById('video-dados')!.designTokens
+    const motion = buildVideoMotionScene({
+      scene: {
+        id: 's2',
+        component: 'MetricCounterGridScene',
+        heading: 'Quatro operações, sem decorar à toa',
+        narration: 'Na feira, três pacotes com quatro maçãs são quanto?',
+        metrics: [
+          { label: 'Valor total da conta', value: '90' },
+          { label: 'Número de amigos', value: '3' },
+          { label: 'Reais para cada amigo', value: '30' }
+        ]
+      },
+      tokens,
+      aspectRatio: '16:9',
+      sceneIndex: 1,
+      totalScenes: 6,
+      layoutPreset: 'tech_dark'
+    })
+    expect(motion.backgroundSvg).toContain('<svg')
+    expect(motion.layers.some((layer) => layer.continuous)).toBe(true)
+    expect(motion.layers.some((layer) => layer.sweep)).toBe(true)
+    expect(motion.layers.some((layer) => layer.id === 'header')).toBe(true)
+    const metricDelays = motion.layers.filter((layer) => layer.id.startsWith('metric-')).map((layer) => layer.delay)
+    expect(metricDelays).toHaveLength(3)
+    expect(new Set(metricDelays).size).toBe(3)
+    expect(motion.layers.filter((layer) => layer.id.startsWith('metric-')).every((layer) => (layer.fromY || 0) > 0)).toBe(true)
   })
 
   it('defaults videos to horizontal 16:9 unless vertical is requested', () => {

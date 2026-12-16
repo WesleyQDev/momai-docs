@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { chunkSections, sanitizeUntrustedText } from '../src/core/rag/source-ingestor.ts'
 import { RagEngine, wrapUntrustedSourceBlock } from '../src/core/rag/rag-engine.ts'
-import { StudioOrchestrator } from '../src/core/studio-orchestrator.ts'
+import { StudioOrchestrator, stripNarratorVocatives } from '../src/core/studio-orchestrator.ts'
 import type { HostBridge } from '../src/core/types.ts'
 
 function createInMemoryBridge(): HostBridge {
@@ -386,6 +386,19 @@ describe('RagEngine & Source Safety (Evaluation Suite)', () => {
     })
     const locked = await studio.maybeAutoTitleProjectFromSources('p-title', 'pt-BR')
     expect(locked).toBeNull()
+  })
+
+  it('strips invented personal-name vocatives from narrator speech', () => {
+    expect(stripNarratorVocatives('Boa pergunta, Lucas, então vamos testar na prática.')).toBe(
+      'Boa pergunta, então vamos testar na prática.'
+    )
+    expect(stripNarratorVocatives('É isso, Lucas: x vale 7.')).toBe('É isso: x vale 7.')
+    expect(stripNarratorVocatives('Boa pergunta, mas precisamos conferir o troco.')).toBe(
+      'Boa pergunta, mas precisamos conferir o troco.'
+    )
+    expect(stripNarratorVocatives('Isso mesmo, pessoal, vamos praticar.')).toBe(
+      'Isso mesmo, pessoal, vamos praticar.'
+    )
   })
 
   it('never lets an unexpected auto-title failure break source creation', async () => {

@@ -360,6 +360,18 @@ export interface TrialState {
   generationsCount: number
 }
 
+/**
+ * Removes direct personal-name vocatives that the model sometimes invents for
+ * narrators ("Boa pergunta, Lucas", "É isso, Maria") while keeping natural
+ * sentence openings such as "Boa pergunta, mas...".
+ */
+export function stripNarratorVocatives(text: unknown): string {
+  return String(text || '').replace(
+    /(Boa pergunta|Ótima pergunta|Excelente pergunta|Ótimo ponto|Excelente ponto|Isso mesmo|É isso|Exato|Concordo|Certo|Entendi|Verdade),?\s+(?!(?:mas|e|então|agora|vamos|vou|você|o|a|os|as|isso|que|para|por|com|sem|não|sim|tudo|todos|todas|também|aqui|assim|pessoal|amigos|galera|público|publico|pessoas|gente|professor|professora|aluno|aluna)\b)[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]{2,}([,:!?])/g,
+    '$1$2'
+  )
+}
+
 export interface AddSourceOptions {
   projectId: string
   kind: 'file' | 'url' | 'youtube' | 'text'
@@ -1755,8 +1767,26 @@ export class StudioOrchestrator {
         chunks: ragRes.chunks,
         fallbackText: effectiveInstructions
       })
-      structuredData.scenes = ensured.scenes
+      structuredData.scenes = ensured.scenes.map((scene: any) =>
+        scene && typeof scene === 'object'
+          ? {
+              ...scene,
+              narration: stripNarratorVocatives(scene.narration),
+              ...(typeof scene.heading === 'string'
+                ? { heading: stripNarratorVocatives(scene.heading) }
+                : {})
+            }
+          : scene
+      )
       structuredData.aspectRatio = videoAspectRatio || '16:9'
+    }
+
+    if (opts.toolId === 'podcast' && Array.isArray(structuredData.turns)) {
+      structuredData.turns = structuredData.turns.map((turn: any) =>
+        turn && typeof turn === 'object'
+          ? { ...turn, text: stripNarratorVocatives(turn.text) }
+          : turn
+      )
     }
 
     const citations: CitationRef[] = reconcileCitations(structuredData.citations, ragRes.chunks, groundingMode)

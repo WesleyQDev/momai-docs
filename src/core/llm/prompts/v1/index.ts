@@ -160,9 +160,9 @@ export function buildSlotFillPrompt(opts: {
     opts.toolId === 'video' || opts.toolId === 'podcast'
       ? opts.speakerCount === 2
         ? opts.toolId === 'video'
-          ? 'REAL TWO-SPEAKER DIALOGUE (REQUIRED): Create a dynamic, natural conversation between "hostA" and "hostB". Alternate "speaker": "hostA" and "speaker": "hostB" across scenes. One speaker introduces the topic, the other asks a question or adds a counterpoint, and they react directly to each other. Never write one monologue split into two voices.'
-          : 'REAL TWO-SPEAKER DIALOGUE (REQUIRED): Create a lively, natural conversation between "hostA" and "hostB". Alternate turns with questions, practical examples, agreement, counterpoints, and conversational transitions. Never write two separate monologues.'
-        : 'SPEAKER CONFIGURATION: One solo narrator. Use only "hostA" throughout.'
+          ? 'REAL TWO-SPEAKER DIALOGUE (REQUIRED): Create a dynamic, natural conversation between "hostA" and "hostB". Alternate "speaker": "hostA" and "speaker": "hostB" across scenes. One speaker introduces the topic, the other asks a question or adds a counterpoint, and they react directly to each other. Never write one monologue split into two voices. NEVER address the other speaker by a personal name or any invented name: no vocatives like "Boa pergunta, Lucas", "É isso, Maria" or "Certo, João". Refer to the other speaker naturally without naming them.'
+          : 'REAL TWO-SPEAKER DIALOGUE (REQUIRED): Create a lively, natural conversation between "hostA" and "hostB". Alternate turns with questions, practical examples, agreement, counterpoints, and conversational transitions. Never write two separate monologues. NEVER address the other speaker by a personal name or any invented name: no vocatives like "Boa pergunta, Lucas" or "É isso, Maria".'
+        : 'SPEAKER CONFIGURATION: One solo narrator. Use only "hostA" throughout. NEVER address the viewer by a personal name.'
       : ''
 
   const quizRule =

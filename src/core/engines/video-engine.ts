@@ -497,7 +497,7 @@ export function renderSceneSvg(opts: {
       const cardW = Math.round((gridW - gap * (cols - 1)) / cols)
       const areaTop = 148
       const areaH = h - areaTop - 54
-      const cardH = Math.round((areaH - gap * (rows - 1)) / rows)
+      const cardH = Math.min(360, Math.round((areaH - gap * (rows - 1)) / rows))
       const gridH = rows * cardH + gap * (rows - 1)
       const startY = areaTop + Math.max(0, Math.round((areaH - gridH) / 2))
       const compact = cols >= 3 && !isVertical
@@ -610,6 +610,542 @@ export function renderSceneSvg(opts: {
     <rect x="0" y="${h - 6}" width="${progressW}" height="6" fill="${escapeXml(tokens.accent)}"/>
     ${subtitleOverlay}
   </svg>`
+}
+
+export interface VideoMotionLayer {
+  id: string
+  svg: string
+  delay: number
+  fromX?: number
+  fromY?: number
+  continuous?: { ampX: number; ampY: number; speed: number; phase: number }
+  sweep?: boolean
+}
+
+export interface VideoMotionScene {
+  backgroundSvg: string
+  layers: VideoMotionLayer[]
+}
+
+/**
+ * Builds separate transparent full-frame SVG layers so ffmpeg can animate
+ * kinetic typography, staggered cards, floating ambience and light sweeps at
+ * 24fps without rasterizing every frame through resvg.
+ */
+export function buildVideoMotionScene(opts: {
+  scene: VideoScene
+  tokens: DesignTokens
+  aspectRatio: '16:9' | '9:16'
+  sceneIndex: number
+  totalScenes: number
+  includeSubtitles?: boolean
+  subtitleStyle?: VideoSubtitleStyle
+  layoutPreset?: LayoutPreset
+  locale?: DocsLocale
+}): VideoMotionScene {
+  const locale = normalizeLocale(opts.locale)
+  const tr = (text: string, vars?: Record<string, string | number>) => translateCore(locale, text, vars)
+  const tokens = sanitizeDesignTokens(opts.tokens)
+  const { scene } = opts
+  const isVertical = opts.aspectRatio === '9:16'
+  const w = isVertical ? 1080 : 1280
+  const h = isVertical ? 1920 : 720
+  const component = normalizeVideoComponent(scene.component)
+  const cleanHeading = stripSourceTag(scene.heading)
+  const items = displaySceneItems(scene.items, scene.narration)
+  const metrics = (scene.metrics || []).slice(0, 4)
+  const safeImageDataUrl =
+    sanitizeImageDataUrl(scene.imageDataUrl, {
+      maxChars: MAX_IMAGE_DATA_URL_CHARS,
+      allowedMimes: ['png', 'jpg', 'jpeg', 'webp']
+    }) || ''
+  const hasImage = Boolean(safeImageDataUrl)
+  const layers: VideoMotionLayer[] = []
+  const wrap = (inner: string) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="Segoe UI, Arial, DejaVu Sans, Liberation Sans, sans-serif">${inner}</svg>`
+
+  const backgroundSvg = wrap(`
+    <defs>
+      <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="${escapeXml(tokens.surface)}"/>
+        <stop offset="1" stop-color="${escapeXml(tokens.surfaceAlt)}"/>
+      </linearGradient>
+    </defs>
+    <rect width="${w}" height="${h}" fill="url(#bg-grad)"/>
+  `)
+
+  const orbSvg = (cx: number, cy: number, r: number, color: string, opacity: number) =>
+    wrap(`
+      <defs>
+        <radialGradient id="orb-grad">
+          <stop offset="0" stop-color="${escapeXml(color)}" stop-opacity="${opacity}"/>
+          <stop offset="0.55" stop-color="${escapeXml(color)}" stop-opacity="${opacity * 0.45}"/>
+          <stop offset="1" stop-color="${escapeXml(color)}" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="url(#orb-grad)"/>
+    `)
+  const orbSeed = (opts.sceneIndex * 37) % 100
+  layers.push({
+    id: 'ambient-a',
+    svg: orbSvg(
+      Math.round(w * (orbSeed % 2 === 0 ? 0.84 : 0.14)),
+      Math.round(h * 0.24),
+      Math.round(Math.min(w, h) * 0.46),
+      tokens.accent,
+      0.22
+    ),
+    delay: 0,
+    continuous: { ampX: 42, ampY: 22, speed: 0.18, phase: opts.sceneIndex * 1.15 }
+  })
+  layers.push({
+    id: 'ambient-b',
+    svg: orbSvg(
+      Math.round(w * (orbSeed % 3 === 0 ? 0.18 : 0.78)),
+      Math.round(h * 0.82),
+      Math.round(Math.min(w, h) * 0.42),
+      tokens.primary,
+      0.15
+    ),
+    delay: 0,
+    continuous: { ampX: 34, ampY: 18, speed: 0.13, phase: opts.sceneIndex * 1.7 + 1.1 }
+  })
+  layers.push({
+    id: 'light-sweep',
+    svg: wrap(`
+      <defs>
+        <linearGradient id="sweep-grad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="${escapeXml(tokens.accent)}" stop-opacity="0"/>
+          <stop offset="0.5" stop-color="${escapeXml(tokens.accent)}" stop-opacity="0.1"/>
+          <stop offset="1" stop-color="${escapeXml(tokens.accent)}" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <rect x="${Math.round(w * 0.34)}" y="0" width="${Math.round(w * 0.32)}" height="${h}" fill="url(#sweep-grad)"/>
+    `),
+    delay: 0,
+    sweep: true
+  })
+
+  const imgBox = isVertical
+    ? { x: 80, y: Math.round(h * 0.54), w: w - 160, h: Math.round(h * 0.36) }
+    : { x: Math.round(w * 0.58), y: 148, w: Math.round(w * 0.36), h: h - 220 }
+  const imageLayer = (delay: number, fromX = 0, fromY = 0): VideoMotionLayer => ({
+    id: 'image',
+    svg: wrap(`
+      <defs><clipPath id="img-clip"><rect x="${imgBox.x}" y="${imgBox.y}" width="${imgBox.w}" height="${imgBox.h}" rx="18"/></clipPath></defs>
+      <rect x="${imgBox.x - 10}" y="${imgBox.y - 10}" width="${imgBox.w + 20}" height="${imgBox.h + 20}" rx="26" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.92"/>
+      <image href="${escapeXml(safeImageDataUrl)}" x="${imgBox.x}" y="${imgBox.y}" width="${imgBox.w}" height="${imgBox.h}" preserveAspectRatio="xMidYMid meet" clip-path="url(#img-clip)"/>
+      <rect x="${imgBox.x - 10}" y="${imgBox.y - 10}" width="${imgBox.w + 20}" height="${imgBox.h + 20}" rx="26" fill="none" stroke="${escapeXml(tokens.accent)}" stroke-width="2" opacity="0.4"/>
+    `),
+    delay,
+    fromX,
+    fromY
+  })
+
+  const isCover =
+    component === 'TitleHeroScene' ||
+    (opts.sceneIndex === 0 && items.length === 0 && metrics.length === 0 && !scene.quote)
+
+  if (!isCover) {
+    const fittedHeader = fitSvgTextLines(cleanHeading || tr('Apresentação'), isVertical ? 34 : 48, 2)
+    const headerFontSize = Math.round(36 * Math.max(0.78, fittedHeader.scale))
+    const headerStartY = fittedHeader.lines.length > 1 ? 52 : 72
+    const headerInner = `
+      <rect x="0" y="0" width="${w}" height="118" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.96"/>
+      <rect x="0" y="116" width="${w}" height="3" fill="${escapeXml(tokens.accent)}" opacity="0.55"/>
+      ${fittedHeader.lines
+        .map(
+          (line, li) =>
+            `<text x="80" y="${headerStartY + li * Math.round(headerFontSize * 1.16)}" font-size="${headerFontSize}" font-weight="700" fill="${escapeXml(tokens.primary)}">${escapeXml(line)}</text>`
+        )
+        .join('')}
+    `
+    layers.push({ id: 'header', svg: wrap(headerInner), delay: 0, fromY: -26 })
+  }
+
+  if (isCover) {
+    const coverLeft = isVertical ? 84 : 96
+    const fittedTitle = fitSvgTextLines(
+      cleanHeading || tr('Apresentação'),
+      hasImage && !isVertical ? 22 : isVertical ? 22 : 32,
+      3
+    )
+    const titleFontSize = Math.round((isVertical ? 58 : 58) * fittedTitle.scale)
+    const titleLineH = Math.round(titleFontSize * 1.16)
+    const titleStartY = isVertical ? Math.round(h * 0.22) : Math.round(h * 0.34)
+    const badgeY = titleStartY - 78
+    layers.push({
+      id: 'cover-badge',
+      svg: wrap(`
+        <rect x="${coverLeft}" y="${badgeY}" width="178" height="34" rx="17" fill="${escapeXml(tokens.accent)}" opacity="0.18"/>
+        <text x="${coverLeft + 89}" y="${badgeY + 23}" text-anchor="middle" font-size="14" font-weight="800" letter-spacing="1.4" fill="${escapeXml(tokens.accent)}">${escapeXml(tr('APRESENTAÇÃO'))}</text>
+      `),
+      delay: 0.05,
+      fromY: 22
+    })
+    fittedTitle.lines.forEach((line, idx) => {
+      layers.push({
+        id: `cover-title-${idx}`,
+        svg: wrap(
+          `<text x="${coverLeft}" y="${titleStartY + idx * titleLineH}" font-size="${titleFontSize}" font-weight="800" fill="${escapeXml(tokens.primary)}">${escapeXml(line)}</text>`
+        ),
+        delay: 0.14 + idx * 0.13,
+        fromY: 52
+      })
+    })
+    const underlineY = titleStartY + fittedTitle.lines.length * titleLineH - 12
+    layers.push({
+      id: 'cover-underline',
+      svg: wrap(
+        `<rect x="${coverLeft}" y="${underlineY}" width="110" height="6" rx="3" fill="${escapeXml(tokens.accent)}"/>`
+      ),
+      delay: 0.28 + fittedTitle.lines.length * 0.08,
+      fromY: 18
+    })
+    const subtitleSource = items[0] || firstCompleteSentence(stripSourceTag(scene.narration), 180)
+    const fittedSub = fitSvgTextLines(subtitleSource, hasImage && !isVertical ? 38 : isVertical ? 36 : 58, 3)
+    const subFontSize = Math.round(26 * Math.max(0.85, fittedSub.scale))
+    const subStartY = underlineY + 38
+    layers.push({
+      id: 'cover-subtitle',
+      svg: wrap(
+        fittedSub.lines
+          .map(
+            (line, li) =>
+              `<text x="${coverLeft}" y="${subStartY + li * Math.round(subFontSize * 1.45)}" font-size="${subFontSize}" font-weight="400" fill="${escapeXml(tokens.textMuted)}">${escapeXml(line)}</text>`
+          )
+          .join('')
+      ),
+      delay: 0.42,
+      fromY: 32
+    })
+    if (hasImage) layers.push(imageLayer(0.3, isVertical ? 0 : 76, isVertical ? 40 : 0))
+  } else if (component === 'SourceImageSpotlightScene' && hasImage) {
+    layers.push(imageLayer(0.12, 0, 36))
+  } else if (component === 'MetricCounterGridScene' && metrics.length > 0) {
+    const visibleMetrics = metrics.slice(0, hasImage && !isVertical ? 3 : 4)
+    const gridW = hasImage && !isVertical ? Math.round(w * 0.48) : w - 160
+    const cols = hasImage && !isVertical ? 1 : visibleMetrics.length === 3 ? 3 : Math.min(visibleMetrics.length, 2)
+    const rows = Math.max(1, Math.ceil(visibleMetrics.length / cols))
+    const gap = 24
+    const cardW = Math.round((gridW - gap * (cols - 1)) / cols)
+    const areaTop = 150
+    const areaH = h - areaTop - 54
+    const cardH = Math.min(rows === 1 ? 340 : 300, Math.round((areaH - gap * (rows - 1)) / rows))
+    const gridH = rows * cardH + gap * (rows - 1)
+    const startY = areaTop + Math.max(0, Math.round((areaH - gridH) / 2))
+    visibleMetrics.forEach((m, idx) => {
+      const col = idx % cols
+      const row = Math.floor(idx / cols)
+      const x = 80 + col * (cardW + gap)
+      const y = startY + row * (cardH + gap)
+      const valueSize = cardW < 280 ? 42 : cardW < 420 ? 54 : 64
+      const labelChars = Math.max(18, Math.floor((cardW - 56) / 12))
+      const labelLines = wrapSvgText(m.label, labelChars, 3)
+      const valueY = y + Math.round(cardH * 0.46)
+      layers.push({
+        id: `metric-${idx}`,
+        svg: wrap(`
+          <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="24" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.92"/>
+          <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="24" fill="none" stroke="${escapeXml(tokens.border)}" stroke-width="1.5" opacity="0.7"/>
+          <rect x="${x + 26}" y="${y + 28}" width="54" height="5" rx="2.5" fill="${escapeXml(tokens.accent)}"/>
+          <text x="${x + 26}" y="${valueY}" font-size="${valueSize}" font-weight="800" fill="${escapeXml(tokens.accent)}">${escapeXml(m.value)}</text>
+          ${labelLines.map((l, li) => `<text x="${x + 26}" y="${valueY + 38 + li * 28}" font-size="21" font-weight="500" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
+        `),
+        delay: 0.18 + idx * 0.13,
+        fromY: 46
+      })
+    })
+    if (hasImage) layers.push(imageLayer(0.24, isVertical ? 0 : 68, isVertical ? 38 : 0))
+  } else if (component === 'QuoteCalloutScene' && scene.quote) {
+    const qW = hasImage && !isVertical ? Math.round(w * 0.48) : w - 160
+    const qLines = wrapSvgText(`"${scene.quote.text}"`, hasImage && !isVertical ? 34 : 52, 4)
+    layers.push({
+      id: 'quote',
+      svg: wrap(`
+        <rect x="80" y="160" width="${qW + 60}" height="410" rx="28" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.9"/>
+        <rect x="108" y="204" width="8" height="${Math.max(150, qLines.length * 46 + 50)}" rx="4" fill="${escapeXml(tokens.accent)}"/>
+        ${qLines.map((l, i) => `<text x="148" y="${258 + i * 46}" font-size="30" font-style="italic" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
+        <text x="148" y="${Math.max(430, 292 + qLines.length * 46)}" font-size="22" font-weight="700" fill="${escapeXml(tokens.primary)}">- ${escapeXml(scene.quote.author || tr('Referência'))}</text>
+      `),
+      delay: 0.18,
+      fromY: 42
+    })
+    if (hasImage) layers.push(imageLayer(0.26, isVertical ? 0 : 68, isVertical ? 38 : 0))
+  } else if (component === 'BarChartScene' && metrics.length > 0) {
+    const visibleMetrics = metrics.slice(0, 4)
+    const chartW = hasImage && !isVertical ? Math.round(w * 0.48) : w - 160
+    const numericVals = visibleMetrics.map((m) => {
+      const n = Number.parseFloat(String(m.value).replace(/[^\d.,-]/g, '').replace(',', '.'))
+      return Number.isFinite(n) && n > 0 ? n : 50
+    })
+    const maxVal = Math.max(1, ...numericVals)
+    const barMaxW = Math.max(140, chartW - 210)
+    visibleMetrics.forEach((m, idx) => {
+      const y = 184 + idx * 112
+      const ratio = Math.max(0.12, Math.min(1, numericVals[idx] / maxVal))
+      const barW = Math.round(barMaxW * ratio)
+      layers.push({
+        id: `bar-${idx}`,
+        svg: wrap(`
+          <rect x="80" y="${y - 44}" width="${chartW}" height="84" rx="18" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.78"/>
+          <text x="104" y="${y - 12}" font-size="21" font-weight="600" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(m.label.slice(0, 46))}</text>
+          <rect x="104" y="${y + 6}" width="${barMaxW}" height="16" rx="8" fill="${escapeXml(tokens.border)}" opacity="0.45"/>
+          <rect x="104" y="${y + 6}" width="${barW}" height="16" rx="8" fill="${escapeXml(tokens.accent)}"/>
+          <text x="${104 + barMaxW + 24}" y="${y + 21}" font-size="24" font-weight="800" fill="${escapeXml(tokens.primary)}">${escapeXml(m.value)}</text>
+        `),
+        delay: 0.18 + idx * 0.11,
+        fromX: -42,
+        fromY: 20
+      })
+    })
+    if (hasImage) layers.push(imageLayer(0.28, isVertical ? 0 : 68, isVertical ? 38 : 0))
+  } else if (component === 'ConceptMapScene' && items.length >= 2 && !isVertical && !hasImage) {
+    const centerX = Math.round(w / 2)
+    const centerY = 400
+    const branches = items.slice(0, 4)
+    const coords = [
+      { x: 90, y: 170, lineX: 390, lineY: 230 },
+      { x: w - 410, y: 170, lineX: w - 410, lineY: 230 },
+      { x: 90, y: 500, lineX: 390, lineY: 550 },
+      { x: w - 410, y: 500, lineX: w - 410, lineY: 550 }
+    ]
+    layers.push({
+      id: 'concept-lines',
+      svg: wrap(
+        branches
+          .map((_, idx) => {
+            const c = coords[idx]
+            return `<line x1="${centerX}" y1="${centerY}" x2="${c.lineX}" y2="${c.lineY}" stroke="${escapeXml(tokens.accent)}" stroke-width="2.5" opacity="0.45"/>`
+          })
+          .join('')
+      ),
+      delay: 0.18
+    })
+    branches.forEach((it, idx) => {
+      const c = coords[idx]
+      const lines = wrapSvgText(it, 26, 2)
+      const ty = lines.length > 1 ? c.y + 42 : c.y + 56
+      layers.push({
+        id: `concept-node-${idx}`,
+        svg: wrap(`
+          <rect x="${c.x}" y="${c.y}" width="8" height="84" rx="4" fill="${escapeXml(tokens.accent)}"/>
+          ${lines.map((l, li) => `<text x="${c.x + 24}" y="${ty + li * 25}" font-size="20" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
+        `),
+        delay: 0.24 + idx * 0.12,
+        fromY: 28
+      })
+    })
+    const rootLines = wrapSvgText(cleanHeading, 18, 2)
+    const rootY = rootLines.length > 1 ? centerY - 6 : centerY + 6
+    layers.push({
+      id: 'concept-root',
+      svg: wrap(`
+        <circle cx="${centerX}" cy="${centerY}" r="94" fill="${escapeXml(tokens.primary)}"/>
+        ${rootLines.map((l, li) => `<text x="${centerX}" y="${rootY + li * 24}" text-anchor="middle" font-size="19" font-weight="700" fill="#FFFFFF">${escapeXml(l)}</text>`).join('')}
+      `),
+      delay: 0.32,
+      fromY: 24
+    })
+  } else if (component === 'ComparisonSplitScene' && items.length >= 2) {
+    const mid = Math.ceil(items.length / 2)
+    const leftItems = items.slice(0, mid)
+    const rightItems = items.slice(mid)
+    const colW = Math.round((w - 200) / 2)
+    const sparse = Math.max(leftItems.length, rightItems.length) <= 1
+    const fontSize = sparse ? 26 : 22
+    const lineH = sparse ? 36 : 29
+    const maxChars = sparse ? 32 : 36
+    const maxLines = sparse ? 5 : 3
+    const colY = sparse ? 210 : 162
+    const colH = sparse ? 340 : Math.min(460, Math.max(280, Math.max(leftItems.length, rightItems.length) * 112 + 40))
+    const renderCol = (colItems: string[], x: number, accentBar: string) =>
+      `
+        <rect x="${x}" y="${colY}" width="${colW}" height="${colH}" rx="20" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.82"/>
+        <rect x="${x}" y="${colY}" width="110" height="5" rx="2.5" fill="${escapeXml(accentBar)}"/>
+        ${colItems
+          .slice(0, 4)
+          .map((it, idx) => {
+            const lines = wrapSvgText(it, maxChars, maxLines)
+            const ry = colY + 62 + idx * (sparse ? 130 : 98)
+            return `<circle cx="${x + 34}" cy="${ry - 6}" r="7" fill="${escapeXml(accentBar)}"/>${lines.map((l, li) => `<text x="${x + 56}" y="${ry + li * lineH}" font-size="${fontSize}" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}`
+          })
+          .join('')}
+      `
+    layers.push({
+      id: 'compare-left',
+      svg: wrap(renderCol(leftItems, 80, tokens.primary)),
+      delay: 0.18,
+      fromY: 42
+    })
+    layers.push({
+      id: 'compare-right',
+      svg: wrap(renderCol(rightItems, 80 + colW + 40, tokens.accent)),
+      delay: 0.3,
+      fromY: 42
+    })
+  } else if ((component === 'TimelineScene' || component === 'ProcessFlowScene') && items.length > 0) {
+    const listItems = items.slice(0, 4)
+    const sparse = listItems.length <= 2
+    const stepY = sparse ? 150 : 114
+    const startY = sparse ? 235 : 185
+    const lineEndY = startY + Math.max(0, listItems.length - 1) * stepY
+    layers.push({
+      id: 'timeline-line',
+      svg: wrap(
+        `<line x1="104" y1="${startY}" x2="104" y2="${lineEndY}" stroke="${escapeXml(tokens.border)}" stroke-width="3"/>`
+      ),
+      delay: 0.12
+    })
+    listItems.forEach((it, idx) => {
+      const y = startY + idx * stepY
+      const maxChars = hasImage && !isVertical ? 40 : 52
+      const lines = wrapSvgText(it, maxChars, sparse ? 3 : 2)
+      const textY = lines.length > 1 ? y - 8 : y + 7
+      layers.push({
+        id: `timeline-step-${idx}`,
+        svg: wrap(`
+          <circle cx="104" cy="${y}" r="22" fill="${escapeXml(tokens.accent)}"/>
+          <text x="104" y="${y + 7}" text-anchor="middle" font-size="18" font-weight="700" fill="#FFFFFF">${idx + 1}</text>
+          ${lines.map((l, li) => `<text x="154" y="${textY + li * 30}" font-size="${sparse ? 26 : 23}" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
+        `),
+        delay: 0.2 + idx * 0.14,
+        fromX: 34
+      })
+    })
+    if (hasImage) layers.push(imageLayer(0.28, isVertical ? 0 : 68, isVertical ? 38 : 0))
+  } else {
+    const contentItems = items.slice(0, 6)
+    const textAreaW = hasImage && !isVertical ? Math.round(w * 0.48) : w - 160
+    if (contentItems.length <= 1) {
+      const paragraph = stripSourceTag(scene.narration || scene.heading)
+      const fontSize = hasImage && !isVertical ? 31 : isVertical ? 32 : 38
+      const lineH = Math.round(fontSize * 1.38)
+      const chars = Math.max(24, Math.floor((textAreaW - 76) / (fontSize * 0.53)))
+      const lines = wrapSvgText(paragraph, chars, 5)
+      const blockH = Math.max(lineH, lines.length * lineH)
+      const cardTop = Math.max(148, Math.round((h + 110 - blockH) / 2) - 78)
+      const cardH = blockH + 118
+      const firstBaseline = cardTop + 78 + fontSize
+      layers.push({
+        id: 'paragraph',
+        svg: wrap(`
+          <rect x="80" y="${cardTop}" width="${textAreaW}" height="${cardH}" rx="28" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.9"/>
+          <rect x="80" y="${cardTop}" width="${textAreaW}" height="${cardH}" rx="28" fill="none" stroke="${escapeXml(tokens.border)}" stroke-width="1.5" opacity="0.65"/>
+          <rect x="112" y="${cardTop + 32}" width="84" height="6" rx="3" fill="${escapeXml(tokens.accent)}"/>
+          ${lines
+            .map(
+              (line, li) =>
+                `<text x="116" y="${firstBaseline + li * lineH}" font-size="${fontSize}" font-weight="600" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(line)}</text>`
+            )
+            .join('')}
+        `),
+        delay: 0.18,
+        fromY: 38
+      })
+      if (hasImage) layers.push(imageLayer(0.26, isVertical ? 0 : 68, isVertical ? 38 : 0))
+    } else {
+      const visible = contentItems
+      const gridW = hasImage && !isVertical ? Math.round(w * 0.48) : w - 160
+      const cols =
+        hasImage && !isVertical
+          ? 1
+          : visible.length === 2
+            ? 2
+            : visible.length === 3
+              ? 3
+              : visible.length === 4
+                ? 2
+                : 3
+      const rows = Math.max(1, Math.ceil(visible.length / cols))
+      const gap = 20
+      const cardW = Math.round((gridW - gap * (cols - 1)) / cols)
+      const areaTop = 148
+      const areaH = h - areaTop - 54
+      const cardH = Math.min(360, Math.round((areaH - gap * (rows - 1)) / rows))
+      const gridH = rows * cardH + gap * (rows - 1)
+      const startY = areaTop + Math.max(0, Math.round((areaH - gridH) / 2))
+      const compact = cols >= 3 && !isVertical
+      const fontSize = compact ? 23 : hasImage && !isVertical ? 25 : 29
+      const lineH = Math.round(fontSize * 1.38)
+      visible.forEach((it, idx) => {
+        const col = idx % cols
+        const row = Math.floor(idx / cols)
+        const x = 80 + col * (cardW + gap)
+        const y = startY + row * (cardH + gap)
+        const chars = Math.max(16, Math.floor((cardW - 92) / (fontSize * 0.53)))
+        const maxLines = Math.max(2, Math.floor((cardH - 104) / lineH))
+        const lines = wrapSvgText(it, chars, maxLines)
+        const blockH = lines.length * lineH
+        const availableTop = y + 74
+        const availableBottom = y + cardH - 24
+        const firstBaseline =
+          availableTop + Math.max(0, Math.round((availableBottom - availableTop - blockH) / 2)) + fontSize - 4
+        layers.push({
+          id: `card-${idx}`,
+          svg: wrap(`
+            <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="24" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.9"/>
+            <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="24" fill="none" stroke="${escapeXml(tokens.border)}" stroke-width="1.5" opacity="0.65"/>
+            <circle cx="${x + 42}" cy="${y + 42}" r="18" fill="${escapeXml(tokens.accent)}" opacity="0.18"/>
+            <text x="${x + 42}" y="${y + 49}" text-anchor="middle" font-size="20" font-weight="800" fill="${escapeXml(tokens.accent)}">${idx + 1}</text>
+            ${lines
+              .map(
+                (l, li) =>
+                  `<text x="${x + 30}" y="${firstBaseline + li * lineH}" font-size="${fontSize}" font-weight="500" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`
+              )
+              .join('')}
+          `),
+          delay: 0.18 + idx * 0.11,
+          fromY: 42
+        })
+      })
+      if (hasImage) layers.push(imageLayer(0.26, isVertical ? 0 : 68, isVertical ? 38 : 0))
+    }
+  }
+
+  const subText = (scene.narration || scene.heading || '').trim()
+  const showSubtitles =
+    (opts.includeSubtitles === true || opts.subtitleStyle?.enabled === true) &&
+    opts.subtitleStyle?.enabled !== false &&
+    Boolean(subText)
+  if (showSubtitles) {
+    const maxSubChars = isVertical ? 42 : 76
+    const subLines = wrapSvgText(subText, maxSubChars, 2)
+    if (subLines.length > 0) {
+      const fontSize = isVertical ? 26 : 21
+      const lineHeight = isVertical ? 34 : 28
+      const padY = 10
+      const boxH = subLines.length * lineHeight + padY * 2
+      const boxW = Math.min(
+        w - 180,
+        Math.max(360, Math.max(...subLines.map((l) => l.length)) * (fontSize * 0.56) + 56)
+      )
+      const boxX = Math.round((w - boxW) / 2)
+      const boxY = h - boxH - (isVertical ? 84 : 42)
+      const textStartY = boxY + padY + fontSize - 2
+      const subBg = opts.subtitleStyle?.backgroundColor
+      const subColor = opts.subtitleStyle?.color || tokens.textPrimary
+      const bgRect =
+        subBg && subBg !== 'none' && subBg !== 'transparent'
+          ? `<rect x="${boxX}" y="${boxY}" width="${boxW}" height="${boxH}" rx="12" fill="${escapeXml(subBg)}"/>`
+          : ''
+      layers.push({
+        id: 'subtitles',
+        svg: wrap(
+          bgRect +
+            subLines
+              .map(
+                (line, idx) =>
+                  `<text x="${Math.round(w / 2)}" y="${textStartY + idx * lineHeight}" text-anchor="middle" font-size="${fontSize}" font-weight="600" fill="${escapeXml(subColor)}" stroke="${escapeXml(tokens.surface)}" stroke-width="4" paint-order="stroke" stroke-linejoin="round">${escapeXml(line)}</text>`
+              )
+              .join('')
+        ),
+        delay: 0.05
+      })
+    }
+  }
+
+  return { backgroundSvg, layers }
 }
 
 let wasmInitPromise: Promise<void> | null = null
@@ -951,101 +1487,112 @@ export async function renderVideoArtifact(opts: {
       rawAudioBuffers.push(audioBuf)
       clipPaths.push(clipPath)
 
-      const elemCount = Math.max(
-        1,
-        Math.min(
-          4,
-          (scene.metrics?.length || 0) +
-            (scene.items?.length || 0) +
-            (scene.imageDataUrl ? 1 : 0) +
-            (scene.component === 'TitleHeroScene' ? 1 : 0)
-        )
-      )
-      const totalSteps = Math.min(4, elemCount)
-      const stepCounts: number[] =
-        durSec >= 2.8 && elemCount >= 2
-          ? Array.from({ length: totalSteps }, (_, idx) =>
-              idx === totalSteps - 1 ? Number.POSITIVE_INFINITY : idx
-            )
-          : [Number.POSITIVE_INFINITY]
-
-      const stepPngPaths: string[] = []
-      for (let s = 0; s < stepCounts.length; s++) {
-        const stepSvg =
-          s === stepCounts.length - 1
-            ? previewSvgs[i]
-            : renderSceneSvg({
-                scene,
-                tokens: tokens,
-                aspectRatio: opts.aspectRatio,
-                sceneIndex: i,
-                totalScenes: scenes.length,
-                includeSubtitles: opts.includeSubtitles,
-                subtitleStyle: opts.subtitleStyle,
-                layoutPreset: opts.layoutPreset,
-                revealCount: stepCounts[s],
-                locale
-              })
-        const spPath = path.join(tmpDir, `scene-${i}-step-${s}.png`)
-        fs.writeFileSync(spPath, await renderSvgToPng(stepSvg))
-        stepPngPaths.push(spPath)
-      }
-
-      const fadeOutStart = Math.max(0.4, Number((durSec - 0.35).toFixed(2)))
+      const fadeOutStart = Math.max(0.2, Number((durSec - 0.3).toFixed(2)))
+      const frameW = opts.aspectRatio === '9:16' ? 1080 : 1280
       try {
-        if (stepPngPaths.length > 1) {
-          const stepDur = Math.min(0.85, (durSec * 0.45) / (stepPngPaths.length - 1))
-          const fadeDur = Math.min(0.32, stepDur * 0.6)
-          const inputArgs: string[] = []
-          for (let s = 0; s < stepPngPaths.length; s++) {
-            const len = s === stepPngPaths.length - 1 ? durSec : stepDur + fadeDur
-            inputArgs.push('-loop', '1', '-t', len.toFixed(2), '-i', stepPngPaths[s])
-          }
-          const audIdx = stepPngPaths.length
-          inputArgs.push('-i', audPath)
+        const motion = buildVideoMotionScene({
+          scene,
+          tokens,
+          aspectRatio: opts.aspectRatio,
+          sceneIndex: i,
+          totalScenes: scenes.length,
+          includeSubtitles: opts.includeSubtitles,
+          subtitleStyle: opts.subtitleStyle,
+          layoutPreset: opts.layoutPreset,
+          locale
+        })
+        const bgPath = path.join(tmpDir, `scene-${i}-bg.png`)
+        fs.writeFileSync(bgPath, await renderSvgToPng(motion.backgroundSvg))
+        const layerPaths: string[] = []
+        for (let layerIdx = 0; layerIdx < motion.layers.length; layerIdx += 1) {
+          const layerPath = path.join(tmpDir, `scene-${i}-layer-${layerIdx}.png`)
+          fs.writeFileSync(layerPath, await renderSvgToPng(motion.layers[layerIdx].svg))
+          layerPaths.push(layerPath)
+        }
 
-          const chains: string[] = []
-          let prevLabel = '0:v'
-          for (let s = 1; s < stepPngPaths.length; s++) {
-            const offset = Number((s * stepDur).toFixed(2))
-            const outLabel = s === stepPngPaths.length - 1 ? 'vmerged' : `vx${s}`
+        const inputArgs: string[] = ['-loop', '1', '-framerate', '24', '-i', bgPath]
+        for (const layerPath of layerPaths) {
+          inputArgs.push('-loop', '1', '-framerate', '24', '-i', layerPath)
+        }
+        const audIdx = 1 + layerPaths.length
+        inputArgs.push('-i', audPath)
+
+        const chains: string[] = []
+        chains.push(`[0:v]format=rgba,trim=duration=${durSec.toFixed(2)},setpts=PTS-STARTPTS[base0]`)
+        let prevLabel = 'base0'
+        motion.layers.forEach((layer, layerIdx) => {
+          const inputIdx = 1 + layerIdx
+          const delay = Math.max(0.01, Math.min(layer.delay, Math.max(0.01, durSec - 0.45)))
+          if (layer.continuous) {
+            chains.push(`[${inputIdx}:v]format=rgba,fade=t=in:st=0:d=0.5:alpha=1[l${layerIdx}]`)
+          } else {
             chains.push(
-              `[${prevLabel}][${s}:v]xfade=transition=fade:duration=${fadeDur.toFixed(2)}:offset=${offset}[${outLabel}]`
+              `[${inputIdx}:v]format=rgba,fade=t=in:st=${delay.toFixed(2)}:d=0.45:alpha=1[l${layerIdx}]`
             )
-            prevLabel = outLabel
           }
-          chains.push(
-            `[${prevLabel}]fade=t=in:st=0:d=0.35:color=${bgHex},fade=t=out:st=${fadeOutStart}:d=0.35:color=${bgHex},format=yuv420p[vout]`
-          )
-          chains.push(`[${audIdx}:a]loudnorm=I=-16:TP=-1.5:LRA=11[aout]`)
+          const outLabel = `v${layerIdx}`
+          if (layer.continuous) {
+            const c = layer.continuous
+            const exprX = `${c.ampX}*sin(t*${c.speed}*6.28318+${c.phase.toFixed(3)})`
+            const exprY = `${c.ampY}*cos(t*${c.speed}*6.28318+${c.phase.toFixed(3)})`
+            chains.push(
+              `[${prevLabel}][l${layerIdx}]overlay=x='${exprX}':y='${exprY}':format=auto[${outLabel}]`
+            )
+          } else if (layer.sweep) {
+            const exprX = `-${frameW} + ${2 * frameW}*t/${Math.max(0.2, durSec).toFixed(2)}`
+            chains.push(
+              `[${prevLabel}][l${layerIdx}]overlay=x='${exprX}':y=0:format=auto[${outLabel}]`
+            )
+          } else {
+            const fromX = layer.fromX || 0
+            const fromY = layer.fromY || 0
+            const progress = `min(max((t-${delay.toFixed(2)})/0.6,0),1)`
+            const ease = `(1-pow(1-${progress},3))`
+            const exprX = `${fromX}*(1-${ease})`
+            const exprY = `${fromY}*(1-${ease})`
+            chains.push(
+              `[${prevLabel}][l${layerIdx}]overlay=x='${exprX}':y='${exprY}':enable='gte(t,${delay.toFixed(2)})':format=auto[${outLabel}]`
+            )
+          }
+          prevLabel = outLabel
+        })
+        chains.push(
+          `[${prevLabel}]fade=t=in:st=0:d=0.25:color=${bgHex},fade=t=out:st=${fadeOutStart}:d=0.3:color=${bgHex},format=yuv420p[vout]`
+        )
+        chains.push(`[${audIdx}:a]dynaudnorm=f=250:g=5:p=0.9[aout]`)
 
-          await runFfmpeg(ffmpegBin, [
-            '-y',
-            ...inputArgs,
-            '-filter_complex',
-            chains.join(';'),
-            '-map',
-            '[vout]',
-            '-map',
-            '[aout]',
-            '-c:v',
-            'libx264',
-            '-preset',
-            'veryfast',
-            '-r',
-            '24',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '128k',
-            '-ar',
-            '44100',
-            '-ac',
-            '2',
-            '-shortest',
-            clipPath
-          ])
-        } else {
+        await runFfmpeg(ffmpegBin, [
+          '-y',
+          ...inputArgs,
+          '-filter_complex',
+          chains.join(';'),
+          '-map',
+          '[vout]',
+          '-map',
+          '[aout]',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-r',
+          '24',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-ar',
+          '44100',
+          '-ac',
+          '2',
+          '-shortest',
+          clipPath
+        ])
+      } catch {
+        try {
+          const staticPng = path.join(tmpDir, `scene-${i}-static.png`)
+          fs.writeFileSync(staticPng, await renderSvgToPng(previewSvgs[i]))
           await runFfmpeg(ffmpegBin, [
             '-y',
             '-loop',
@@ -1053,13 +1600,13 @@ export async function renderVideoArtifact(opts: {
             '-framerate',
             '24',
             '-i',
-            stepPngPaths[0],
+            staticPng,
             '-i',
             audPath,
             '-vf',
-            `fade=t=in:st=0:d=0.35:color=${bgHex},fade=t=out:st=${fadeOutStart}:d=0.35:color=${bgHex}`,
+            `fade=t=in:st=0:d=0.3:color=${bgHex},fade=t=out:st=${fadeOutStart}:d=0.3:color=${bgHex}`,
             '-af',
-            'loudnorm=I=-16:TP=-1.5:LRA=11',
+            'dynaudnorm=f=250:g=5:p=0.9',
             '-c:v',
             'libx264',
             '-preset',
@@ -1079,9 +1626,9 @@ export async function renderVideoArtifact(opts: {
             '-shortest',
             clipPath
           ])
+        } catch {
+          // Record availability below if ffmpeg is missing or fails
         }
-      } catch {
-        // Record availability below if ffmpeg is missing or fails
       }
     }
 
