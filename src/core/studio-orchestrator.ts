@@ -800,6 +800,19 @@ export class StudioOrchestrator {
     projectId: string,
     localeInput?: DocsLocale
   ): Promise<ProjectRecord | null> {
+    try {
+      return await this.maybeAutoTitleProjectFromSourcesInner(projectId, localeInput)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      this.bridge.log?.(`Auto-title failed for project ${projectId}: ${msg}`)
+      return null
+    }
+  }
+
+  private async maybeAutoTitleProjectFromSourcesInner(
+    projectId: string,
+    localeInput?: DocsLocale
+  ): Promise<ProjectRecord | null> {
     if (!projectId) return null
     const locale = normalizeLocale(localeInput)
     const projects = (await this.bridge.collections.list('projects', {

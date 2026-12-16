@@ -138,7 +138,7 @@ export function BrandKitModal({
                 {t('Documento carregado: {name}', { name: letterheadFile.name })}
               </div>
               <div className="text-[11px] text-text-muted">
-                {analysis && analysis.detectedPlaceholders.length > 0
+                {Array.isArray(analysis?.detectedPlaceholders) && analysis.detectedPlaceholders.length > 0
                   ? t('{count} campo(s) detectado(s) para preenchimento automático.', {
                       count: analysis.detectedPlaceholders.length
                     })

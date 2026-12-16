@@ -13,7 +13,18 @@ function loadHistory(): HistoryEntry[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return []
-    return JSON.parse(raw) as HistoryEntry[]
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter(
+        (entry): entry is HistoryEntry =>
+          Boolean(entry && typeof entry === 'object' && typeof (entry as HistoryEntry).text === 'string')
+      )
+      .map((entry) => ({
+        text: entry.text,
+        count: typeof entry.count === 'number' && Number.isFinite(entry.count) ? entry.count : 0,
+        lastUsed: typeof entry.lastUsed === 'number' && Number.isFinite(entry.lastUsed) ? entry.lastUsed : 0
+      }))
   } catch {
     return []
   }

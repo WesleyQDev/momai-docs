@@ -39,6 +39,11 @@ import {
   writeActiveGeneration
 } from './ui/shared/active-generations'
 import { ErrorBoundary } from './ui/shared/ErrorBoundary'
+import {
+  createOptimisticSource,
+  mergeSavedSource,
+  removeOptimisticSource
+} from './ui/shared/source-state'
 import { ChatMarkdown } from './ui/ChatMarkdown'
 import { AutocompleteTextarea, useAutocomplete } from './ui/useAutocomplete'
 import {
@@ -149,6 +154,15 @@ function generatingSteps(t: (text: string) => string): string[] {
     t('Redigindo o documento completo'),
     t('Revisando formatação e prévia visual')
   ]
+}
+
+function logUiError(scope: string, err: unknown) {
+  try {
+    console.error(`[momai-docs] ${scope}`, err)
+  } catch {}
+  try {
+    sdk.log?.('error', `Momai Docs: ${scope}`, err)
+  } catch {}
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -1287,12 +1301,15 @@ export default function MomaiDocsPage() {
     const projectId = activeProjectIdRef.current
     setErrorBanner(null)
     setAddLinkBusy(true)
-    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     const title = kind === 'text' ? t('Nota {time}', { time: new Date().toLocaleTimeString(locale) }) : val
-    setSources((prev) => [
-      { id: tempId, projectId, kind, title, status: 'indexing', active: true, totalChars: 0, totalChunks: 0 },
-      ...prev
-    ])
+    const optimistic = createOptimisticSource({
+      projectId,
+      kind,
+      title,
+      url: kind !== 'text' ? val : undefined
+    })
+    const tempId = String(optimistic.id)
+    setSources((prev) => [optimistic, ...prev])
     try {
       const res = await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
         locale,
@@ -1303,21 +1320,25 @@ export default function MomaiDocsPage() {
       const parsed = unwrapApiResponse(res)
       if (parsed.ok && parsed.data?.source) {
         if (activeProjectIdRef.current === projectId) {
-          setSources((prev) => [
-            parsed.data.source,
-            ...prev.filter((s) => s.id !== tempId && s.id !== parsed.data.source.id)
-          ])
+          setSources((prev) => mergeSavedSource(prev, tempId, parsed.data.source))
           if (parsed.data.project) applyUpdatedProject(parsed.data.project)
         }
         setModal('none')
         setAddLinkValue('')
       } else {
-        setSources((prev) => prev.filter((s) => s.id !== tempId))
-        setErrorBanner(parsed.error || t('Erro ao adicionar fonte'))
+        if (activeProjectIdRef.current === projectId) {
+          const errorMessage = parsed.error || t('Erro ao adicionar fonte')
+          logUiError('handleAddLinkSubmit', parsed.error || errorMessage)
+          setSources((prev) => removeOptimisticSource(prev, tempId))
+          setErrorBanner(errorMessage)
+        }
       }
     } catch (err: any) {
-      setSources((prev) => prev.filter((s) => s.id !== tempId))
-      setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
+      if (activeProjectIdRef.current === projectId) {
+        logUiError('handleAddLinkSubmit', err)
+        setSources((prev) => removeOptimisticSource(prev, tempId))
+        setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
+      }
     } finally {
       setAddLinkBusy(false)
     }
@@ -1350,34 +1371,51 @@ export default function MomaiDocsPage() {
 
   async function addInlineSource(kind: 'url' | 'text', val: string): Promise<boolean> {
     const projectId = activeProjectIdRef.current
-    if (!projectId || !val.trim()) return false
+    const cleanVal = val.trim()
+    if (!projectId || !cleanVal || inlineSourceBusy) return false
+    const title =
+      kind === 'text'
+        ? t('Nota {time}', { time: new Date().toLocaleTimeString(locale) })
+        : cleanVal
+    const optimistic = createOptimisticSource({
+      projectId,
+      kind,
+      title,
+      url: kind === 'url' ? cleanVal : undefined
+    })
+    const tempId = String(optimistic.id)
     setErrorBanner(null)
     setInlineSourceBusy(true)
+    setSources((prev) => [optimistic, ...prev])
     try {
       const res = await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
         locale,
         projectId,
         kind,
-        ...(kind === 'text'
-          ? { title: t('Nota {time}', { time: new Date().toLocaleTimeString(locale) }), text: val }
-          : { url: val })
+        ...(kind === 'text' ? { title, text: cleanVal } : { url: cleanVal })
       })
       const parsed = unwrapApiResponse(res)
       if (parsed.ok && parsed.data?.source) {
         if (activeProjectIdRef.current === projectId) {
-          setSources((prev) => [
-            parsed.data.source,
-            ...prev.filter((s) => s.id !== parsed.data.source.id)
-          ])
+          setSources((prev) => mergeSavedSource(prev, tempId, parsed.data.source))
           if (parsed.data.project) applyUpdatedProject(parsed.data.project)
-          else void maybeAutoTitleProject(parsed.data.source.title || val, projectId)
+          else void maybeAutoTitleProject(parsed.data.source.title || cleanVal, projectId)
         }
         return true
       }
-      setErrorBanner(parsed.error || t('Erro ao adicionar fonte'))
+      if (activeProjectIdRef.current === projectId) {
+        const errorMessage = parsed.error || t('Erro ao adicionar fonte')
+        logUiError('addInlineSource', parsed.error || errorMessage)
+        setSources((prev) => removeOptimisticSource(prev, tempId))
+        setErrorBanner(errorMessage)
+      }
       return false
     } catch (err: any) {
-      setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
+      if (activeProjectIdRef.current === projectId) {
+        logUiError('addInlineSource', err)
+        setSources((prev) => removeOptimisticSource(prev, tempId))
+        setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
+      }
       return false
     } finally {
       setInlineSourceBusy(false)
@@ -1406,9 +1444,11 @@ export default function MomaiDocsPage() {
         }
         return true
       }
+      logUiError('handleDiscoverSources', parsed.error || 'discover_failed')
       setErrorBanner(parsed.error || t('Falha ao buscar fontes.'))
       return false
     } catch (err: any) {
+      logUiError('handleDiscoverSources', err)
       setErrorBanner(err?.message || t('Falha ao buscar fontes.'))
       return false
     } finally {
@@ -1421,13 +1461,16 @@ export default function MomaiDocsPage() {
     const projectId = activeProjectIdRef.current
     const kind = sug.kind === 'youtube' ? 'youtube' : 'url'
     const suggestionKey = String(sug.id || sug.url || '')
-    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    const optimistic = createOptimisticSource({
+      projectId,
+      kind,
+      title: sug.title || sug.url,
+      url: sug.url
+    })
+    const tempId = String(optimistic.id)
     setApprovingSuggestionKey(suggestionKey)
     setErrorBanner(null)
-    setSources((prev) => [
-      { id: tempId, projectId, kind, title: sug.title || sug.url, status: 'indexing', active: true, totalChars: 0, totalChunks: 0 },
-      ...prev
-    ])
+    setSources((prev) => [optimistic, ...prev])
     try {
       const res = await sdk.api.post(`/extensions/${EXT_ID}/sources`, {
         locale,
@@ -1439,22 +1482,26 @@ export default function MomaiDocsPage() {
       const parsed = unwrapApiResponse(res)
       if (parsed.ok && parsed.data?.source) {
         if (activeProjectIdRef.current === projectId) {
-          setSources((prev) => [
-            parsed.data.source,
-            ...prev.filter((s) => s.id !== tempId && s.id !== parsed.data.source.id)
-          ])
+          setSources((prev) => mergeSavedSource(prev, tempId, parsed.data.source))
           if (parsed.data.project) applyUpdatedProject(parsed.data.project)
         }
         setSuggestions((prev) =>
           prev.filter((s) => (sug.id ? s.id !== sug.id : true) && (sug.url ? s.url !== sug.url : true))
         )
       } else {
-        setSources((prev) => prev.filter((s) => s.id !== tempId))
-        setErrorBanner(parsed.error || t('Erro ao adicionar fonte'))
+        if (activeProjectIdRef.current === projectId) {
+          const errorMessage = parsed.error || t('Erro ao adicionar fonte')
+          logUiError('approveSuggestion', parsed.error || errorMessage)
+          setSources((prev) => removeOptimisticSource(prev, tempId))
+          setErrorBanner(errorMessage)
+        }
       }
     } catch (err: any) {
-      setSources((prev) => prev.filter((s) => s.id !== tempId))
-      setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
+      if (activeProjectIdRef.current === projectId) {
+        logUiError('approveSuggestion', err)
+        setSources((prev) => removeOptimisticSource(prev, tempId))
+        setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
+      }
     } finally {
       setApprovingSuggestionKey((prev) => (prev === suggestionKey ? null : prev))
     }
@@ -4432,7 +4479,12 @@ export default function MomaiDocsPage() {
                     </div>
 
                     {inlineSourceMode === 'discover' && (
-                      <div className="space-y-2.5">
+                      <form
+                        className="space-y-2.5"
+                        onSubmit={(e) => {
+                          void handleDiscoverSources(e)
+                        }}
+                      >
                         <div className="flex items-center gap-2">
                           <input
                             aria-label={t("Tema para buscar artigos e referências confiáveis...")}
@@ -4442,9 +4494,8 @@ export default function MomaiDocsPage() {
                             className="flex-1 h-9 px-3 rounded-xl bg-input border border-border text-xs text-text focus:outline-none focus:border-accent"
                           />
                           <button
-                            type="button"
+                            type="submit"
                             disabled={!discoverQuery.trim() || discoverBusy}
-                            onClick={() => void handleDiscoverSources()}
                             className="h-9 px-3.5 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40 shrink-0"
                           >
                             {discoverBusy ? t('Buscando...') : t('Buscar')}
@@ -4480,34 +4531,39 @@ export default function MomaiDocsPage() {
                             })}
                           </div>
                         )}
-                      </div>
+                      </form>
                     )}
 
                     {inlineSourceMode === 'url' && (
-                      <div className="flex items-center gap-2">
+                      <form
+                        className="flex items-center gap-2"
+                        onSubmit={async (e) => {
+                          e.preventDefault()
+                          const val = inlineSourceUrl.trim()
+                          if (!val || inlineSourceBusy) return
+                          const ok = await addInlineSource('url', val)
+                          if (ok) {
+                            setInlineSourceUrl('')
+                            setInlineSourceMode('none')
+                          }
+                        }}
+                      >
                         <input
                           aria-label={t("https://... ou link do YouTube")}
                           value={inlineSourceUrl}
                           onChange={(e) => setInlineSourceUrl(e.target.value)}
                           placeholder={t("https://... ou link do YouTube")}
+                          enterKeyHint="done"
                           className="flex-1 h-9 px-3 rounded-xl bg-input border border-border text-xs text-text focus:outline-none focus:border-accent"
                         />
                         <button
-                          type="button"
+                          type="submit"
                           disabled={!inlineSourceUrl.trim() || inlineSourceBusy}
-                          onClick={async () => {
-                            const val = inlineSourceUrl.trim()
-                            const ok = await addInlineSource('url', val)
-                            if (ok) {
-                              setInlineSourceUrl('')
-                              setInlineSourceMode('none')
-                            }
-                          }}
                           className="h-9 px-3.5 rounded-xl bg-accent text-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40"
                         >
-                          {t("Adicionar")}
+                          {inlineSourceBusy ? t('Adicionando...') : t("Adicionar")}
                         </button>
-                      </div>
+                      </form>
                     )}
 
                     {inlineSourceMode === 'text' && (

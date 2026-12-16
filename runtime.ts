@@ -302,7 +302,14 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
         ? null
         : await studio
             .maybeAutoTitleProjectFromSources(args.projectId, locale)
-            .catch(() => null)
+            .catch((err) => {
+              bridge.log?.(
+                `Auto-title after source add failed for project ${args.projectId}: ${
+                  err instanceof Error ? err.message : String(err)
+                }`
+              )
+              return null
+            })
       return { ok: true, source, ...(updatedProject ? { project: updatedProject } : {}) }
     }
 

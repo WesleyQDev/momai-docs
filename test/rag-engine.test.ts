@@ -387,4 +387,34 @@ describe('RagEngine & Source Safety (Evaluation Suite)', () => {
     const locked = await studio.maybeAutoTitleProjectFromSources('p-title', 'pt-BR')
     expect(locked).toBeNull()
   })
+
+  it('never lets an unexpected auto-title failure break source creation', async () => {
+    const bridge = createInMemoryBridge()
+    const originalList = bridge.collections.list.bind(bridge.collections)
+    const brokenCollections = {
+      ...bridge.collections,
+      async list(collection: string, opts?: any) {
+        if (collection === 'projects') {
+          throw new TypeError("Cannot read properties of undefined (reading 'length')")
+        }
+        return originalList(collection, opts)
+      }
+    }
+    const logs: string[] = []
+    const brokenBridge = {
+      ...bridge,
+      collections: brokenCollections,
+      log(message: string) {
+        logs.push(message)
+      }
+    } as HostBridge
+    const studio = new StudioOrchestrator(
+      brokenBridge,
+      { completeText: async () => ({ text: '', provider: 'mock', model: 'mock' }) } as any,
+      new RagEngine(brokenBridge, { embed: async () => null })
+    )
+
+    await expect(studio.maybeAutoTitleProjectFromSources('p-broken', 'pt-BR')).resolves.toBeNull()
+    expect(logs.some((line) => line.includes("reading 'length'"))).toBe(true)
+  })
 })

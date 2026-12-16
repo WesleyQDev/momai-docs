@@ -20,6 +20,11 @@ import {
   writeActiveGeneration
 } from '../src/ui/shared/active-generations'
 import { ModalShell } from '../src/ui/shared/ModalShell'
+import {
+  createOptimisticSource,
+  mergeSavedSource,
+  removeOptimisticSource
+} from '../src/ui/shared/source-state'
 
 afterEach(() => {
   cleanup()
@@ -206,6 +211,43 @@ describe('active generation session tracking', () => {
       JSON.stringify({ projectId: 'p1', requestId: 'old', toolId: 'report', startedAt: 10 })
     )
     expect(readActiveGenerations(storage).old?.projectId).toBe('p1')
+  })
+})
+
+describe('optimistic source state', () => {
+  it('creates an indexing placeholder that appears before the host responds', () => {
+    const temp = createOptimisticSource({
+      projectId: 'p1',
+      kind: 'url',
+      title: 'Example',
+      url: 'https://example.com',
+      id: 'temp-1',
+      now: 100
+    })
+    expect(temp).toMatchObject({
+      id: 'temp-1',
+      projectId: 'p1',
+      kind: 'url',
+      title: 'Example',
+      originUrl: 'https://example.com',
+      status: 'indexing',
+      active: true,
+      totalChars: 0,
+      totalChunks: 0,
+      createdAt: 100,
+      updatedAt: 100
+    })
+  })
+
+  it('replaces the placeholder with the saved source without duplicates', () => {
+    const temp = { id: 'temp-1', status: 'indexing', title: 'Example' }
+    const existing = { id: 'src-a', status: 'ready', title: 'Existing' }
+    const saved = { id: 'src-1', status: 'ready', title: 'Example' }
+
+    expect(mergeSavedSource([temp, existing], 'temp-1', saved)).toEqual([saved, existing])
+    expect(mergeSavedSource([temp, saved], 'temp-1', { ...saved })).toEqual([{ ...saved }])
+    expect(mergeSavedSource([temp, existing], 'temp-1', null)).toEqual([existing])
+    expect(removeOptimisticSource([temp, existing], 'temp-1')).toEqual([existing])
   })
 })
 
