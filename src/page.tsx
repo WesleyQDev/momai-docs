@@ -298,6 +298,7 @@ export default function MomaiDocsPage() {
   const [busyMessage, setBusyMessage] = useState<string | null>(null)
   const [refineBusy, setRefineBusy] = useState(false)
   const [discoverBusy, setDiscoverBusy] = useState(false)
+  const [approvingSuggestionKey, setApprovingSuggestionKey] = useState<string | null>(null)
   const [inlineSourceBusy, setInlineSourceBusy] = useState(false)
   const [addLinkBusy, setAddLinkBusy] = useState(false)
   const [renameArtifactBusy, setRenameArtifactBusy] = useState(false)
@@ -1416,10 +1417,13 @@ export default function MomaiDocsPage() {
   }
 
   async function approveSuggestion(sug: any) {
-    if (!activeProjectIdRef.current) return
+    if (!activeProjectIdRef.current || approvingSuggestionKey) return
     const projectId = activeProjectIdRef.current
     const kind = sug.kind === 'youtube' ? 'youtube' : 'url'
+    const suggestionKey = String(sug.id || sug.url || '')
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    setApprovingSuggestionKey(suggestionKey)
+    setErrorBanner(null)
     setSources((prev) => [
       { id: tempId, projectId, kind, title: sug.title || sug.url, status: 'indexing', active: true, totalChars: 0, totalChunks: 0 },
       ...prev
@@ -1451,6 +1455,8 @@ export default function MomaiDocsPage() {
     } catch (err: any) {
       setSources((prev) => prev.filter((s) => s.id !== tempId))
       setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
+    } finally {
+      setApprovingSuggestionKey((prev) => (prev === suggestionKey ? null : prev))
     }
   }
 
@@ -3005,10 +3011,11 @@ export default function MomaiDocsPage() {
                                 <div className="text-[10px] text-text-muted line-clamp-2">{sug.snippet}</div>
                               )}
                               <button
+                                disabled={approvingSuggestionKey !== null}
                                 onClick={() => void approveSuggestion(sug)}
-                                className="px-2 py-1 rounded bg-accent text-bg text-[10px] font-semibold"
+                                className="px-2 py-1 rounded bg-accent text-bg text-[10px] font-semibold disabled:opacity-50"
                               >
-                                {t("Importar fonte")}
+                                {approvingSuggestionKey === String(sug.id || sug.url || '') ? t('Adicionando...') : t("Importar fonte")}
                               </button>
                             </div>
                           ))}
@@ -4355,13 +4362,28 @@ export default function MomaiDocsPage() {
               </button>
             </div>
 
+            {errorBanner && (
+              <div role="alert" className="shrink-0 rounded-xl border border-error/25 bg-error/10 px-3 py-2 text-xs text-error flex items-start justify-between gap-3">
+                <span className="min-w-0 break-words">{errorBanner}</span>
+                <button
+                  type="button"
+                  onClick={() => setErrorBanner(null)}
+                  className="shrink-0 text-error/80 hover:text-error"
+                  title={t("Fechar aviso")}
+                  aria-label={t("Fechar aviso")}
+                >
+                  <IconX size={13} />
+                </button>
+              </div>
+            )}
+
             {configStep === 'sources' ? (
               <div className="flex-1 min-h-0 flex flex-col gap-4">
                 <p className="text-xs text-text-muted leading-relaxed">
                   {t("Adicione arquivos, links ou textos para fundamentar seu material, ou pule esta etapa para criar direto a partir das suas instruções.")}
                 </p>
 
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start flex-1 min-h-0 overflow-y-auto">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch flex-1 min-h-0 overflow-y-auto">
                   <div className="md:col-span-7 space-y-3">
                     <button
                       type="button"
@@ -4429,28 +4451,33 @@ export default function MomaiDocsPage() {
                           </button>
                         </div>
                         {suggestions.length > 0 && (
-                          <div className="space-y-1.5 max-h-[160px] overflow-y-auto pr-1">
-                            {suggestions.map((sug: any, idx: number) => (
-                              <div
-                                key={sug.url || idx}
-                                className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-input/60 border border-border/60 text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-medium text-text truncate">{sug.title || sug.url}</div>
-                                  <div className="text-[10px] text-text-muted truncate">{sug.url}</div>
-                                  {sug.snippet && (
-                                    <div className="text-[10px] text-text-muted line-clamp-2">{sug.snippet}</div>
-                                  )}
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => void approveSuggestion(sug)}
-                                  className="h-7 px-2.5 rounded-lg bg-accent/15 text-accent text-[11px] font-semibold hover:bg-accent/25 shrink-0"
+                          <div className="space-y-1.5 max-h-[280px] overflow-y-auto pr-1">
+                            {suggestions.map((sug: any, idx: number) => {
+                              const suggestionKey = String(sug.id || sug.url || idx)
+                              const isApproving = approvingSuggestionKey === suggestionKey
+                              return (
+                                <div
+                                  key={sug.url || idx}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-input/60 border border-border/60 text-xs"
                                 >
-                                  {t("+ Adicionar")}
-                                </button>
-                              </div>
-                            ))}
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-text truncate">{sug.title || sug.url}</div>
+                                    <div className="text-[10px] text-text-muted truncate">{sug.url}</div>
+                                    {sug.snippet && (
+                                      <div className="text-[10px] text-text-muted line-clamp-2">{sug.snippet}</div>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={approvingSuggestionKey !== null}
+                                    onClick={() => void approveSuggestion(sug)}
+                                    className="h-7 px-2.5 rounded-lg bg-accent/15 text-accent text-[11px] font-semibold hover:bg-accent/25 shrink-0 disabled:opacity-50"
+                                  >
+                                    {isApproving ? t('Adicionando...') : t("+ Adicionar")}
+                                  </button>
+                                </div>
+                              )
+                            })}
                           </div>
                         )}
                       </div>
@@ -4514,7 +4541,7 @@ export default function MomaiDocsPage() {
                     )}
                   </div>
 
-                  <div className="md:col-span-5 rounded-2xl border border-border bg-card/50 p-3.5 space-y-2 max-h-[260px] overflow-y-auto">
+                  <div className="md:col-span-5 rounded-2xl border border-border bg-card/50 p-3.5 space-y-2 min-h-[280px] max-h-[460px] overflow-y-auto">
                     <div className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
                       {t('Fontes adicionadas ({count})', { count: sources.length })}
                     </div>

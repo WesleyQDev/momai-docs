@@ -540,7 +540,73 @@ export class StudioOrchestrator {
     return [sampleProject]
   }
 
+  private storageMaintenancePromise: Promise<void> | null = null
+
+  private async listAllForMaintenance(collection: string): Promise<any[]> {
+    const rows: any[] = []
+    const pageSize = 500
+    for (let offset = 0; offset < 100_000; offset += pageSize) {
+      const batch = (await this.bridge.collections.list(collection, { limit: pageSize, offset })) as any[]
+      if (!Array.isArray(batch) || batch.length === 0) break
+      rows.push(...batch)
+      if (batch.length < pageSize) break
+    }
+    return rows
+  }
+
+  private async removeRowsById(collection: string, rows: any[]): Promise<void> {
+    for (const row of rows) {
+      if (row?._rowId !== undefined) {
+        await this.bridge.collections.remove(collection, row._rowId).catch(() => {})
+      }
+    }
+  }
+
+  /**
+   * One-time maintenance for databases created before lifecycle fixes existed:
+   * clears regenerable TTS cache, removes orphaned brand kits/artifact versions,
+   * and lets the host reclaim free space. Marked complete in storage metadata.
+   */
+  private async performStorageMaintenance(): Promise<void> {
+    const done = await this.bridge.storage.get<boolean>('storage_maintenance_v1').catch(() => false)
+    if (done) return
+    try {
+      const collections = this.bridge.collections as any
+      if (typeof collections.clear === 'function') {
+        await collections.clear('tts_cache').catch(() => {})
+      }
+      const projects = await this.listAllForMaintenance('projects')
+      const projectIds = new Set(projects.map((project) => project?.id).filter(Boolean))
+      const artifacts = await this.listAllForMaintenance('artifacts')
+      const artifactIds = new Set(artifacts.map((artifact) => artifact?.id).filter(Boolean))
+
+      for (let guard = 0; guard < 10_000; guard += 1) {
+        const rows = (await this.bridge.collections.list('brand_kits', { limit: 500 })) as any[]
+        const orphans = rows.filter((row) => !projectIds.has(row?.projectId))
+        if (orphans.length === 0) break
+        await this.removeRowsById('brand_kits', orphans)
+      }
+      for (let guard = 0; guard < 10_000; guard += 1) {
+        const rows = (await this.bridge.collections.list('artifact_versions', { limit: 500 })) as any[]
+        const orphans = rows.filter((row) => !artifactIds.has(row?.artifactId))
+        if (orphans.length === 0) break
+        await this.removeRowsById('artifact_versions', orphans)
+      }
+      await this.bridge.storage.set('storage_maintenance_v1', true)
+    } catch {
+      // Maintenance is best-effort and retried on the next worker start.
+    }
+  }
+
+  private async runStorageMaintenanceOnce(): Promise<void> {
+    if (!this.storageMaintenancePromise) {
+      this.storageMaintenancePromise = this.performStorageMaintenance().catch(() => {})
+    }
+    await this.storageMaintenancePromise
+  }
+
   async listProjects(locale?: DocsLocale): Promise<ProjectRecord[]> {
+    await this.runStorageMaintenanceOnce()
     return this.ensureOnboardingSampleProject(locale)
   }
 
