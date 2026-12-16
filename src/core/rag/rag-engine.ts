@@ -1,6 +1,7 @@
 import type { CitationRef, HostBridge, SourceChunkRecord, SourceRecord } from '../types.ts'
 import { normalizeLocale, onboardingSampleCopy, type DocsLocale } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
+import { upsertManyBatched } from '../storage-batch.ts'
 
 export interface EmbeddingClient {
   embed(texts: string[], kind: 'query' | 'document'): Promise<number[][] | null>
@@ -183,7 +184,9 @@ export class RagEngine {
       }
     }
 
-    await this.bridge.collections.upsertMany(
+    // Re-check: batching avoids one huge storage-ipc request.
+    await upsertManyBatched(
+      this.bridge,
       'chunks',
       chunks as unknown as Array<Record<string, unknown>>
     )

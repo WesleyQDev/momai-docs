@@ -34,6 +34,7 @@ import { templateRegistry } from './templates/template-registry.ts'
 import { localizeTemplate } from './templates/localize-template.ts'
 import { extractRequestedLogoQuery, fetchWikimediaImageDataUrl } from './media/wikimedia-image.ts'
 import { detectStudioGenerationIntent, mightBeStudioGenerationRequest } from './chat-studio-intent.ts'
+import { upsertManyBatched } from './storage-batch.ts'
 
 const LOGO_CAPABLE_TOOLS = new Set<ToolId>([
   'oficio',
@@ -688,12 +689,18 @@ export class StudioOrchestrator {
     })
 
     if (chunks.length > 0) {
-      // Persist text chunks right away so retrieval works immediately, then compute
-      // vector embeddings in the background without blocking the import UI.
-      await this.bridge.collections.upsertMany(
-        'chunks',
-        chunks as unknown as Array<Record<string, unknown>>
-      )
+      // Persist text chunks in bounded IPC batches so retrieval works right away
+      // without one huge request timing out the worker storage channel.
+      try {
+        await upsertManyBatched(
+          this.bridge,
+          'chunks',
+          chunks as unknown as Array<Record<string, unknown>>
+        )
+      } catch (err) {
+        void this.rag.removeSourceChunks(sourceId).catch(() => { })
+        throw err
+      }
       void this.rag.indexChunks(chunks).catch(() => { })
     }
 
@@ -2085,7 +2092,8 @@ export class StudioOrchestrator {
       await this.bridge.collections.upsert('sources', source as Record<string, unknown>)
     }
     if (mappedChunks.length > 0) {
-      await this.bridge.collections.upsertMany(
+      await upsertManyBatched(
+        this.bridge,
         'chunks',
         mappedChunks as unknown as Array<Record<string, unknown>>
       )
