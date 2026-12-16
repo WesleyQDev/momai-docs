@@ -257,14 +257,22 @@ export function ensureVideoStoryboard(
   if (scenes.length < minScenes) {
     const usedKeys = new Set(scenes.map((scene) => cleanText(scene.narration).slice(0, 90).toLowerCase()))
     const pool: string[] = []
+    const isUsableStoryboardText = (text: string): boolean => {
+      if (text.length < 30) return false
+      if (/%PDF-|endobj|FlateDecode|&(?:[a-z][a-z0-9]+|#\d+|#x[0-9a-f]+);/i.test(text)) return false
+      if (text.includes('\uFFFD')) return false
+      const letters = text.match(/\p{L}/gu)?.length || 0
+      const alnum = text.match(/[\p{L}\p{N}]/gu)?.length || 0
+      return letters >= 15 && alnum / text.length >= 0.45
+    }
     const pushPool = (raw: unknown) => {
       const clean = cleanText(raw)
-      if (!clean || clean.length < 24) return
+      if (!clean || clean.length < 30 || !isUsableStoryboardText(clean)) return
       const sentences = splitNarration(clean)
       for (const segment of sentences) {
         const text = cleanText(segment)
         const key = text.slice(0, 90).toLowerCase()
-        if (text.length >= 18 && !usedKeys.has(key)) {
+        if (text.length >= 24 && isUsableStoryboardText(text) && !usedKeys.has(key)) {
           usedKeys.add(key)
           pool.push(truncateText(text, 260))
         }

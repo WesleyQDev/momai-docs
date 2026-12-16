@@ -134,20 +134,149 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, '&')
 }
 
+const HTML_ENTITY_MAP: Record<string, string> = {
+  nbsp: ' ',
+  ensp: ' ',
+  emsp: ' ',
+  thinsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  mdash: '\u2014',
+  ndash: '\u2013',
+  hellip: '\u2026',
+  laquo: '\u00ab',
+  raquo: '\u00bb',
+  lsaquo: '\u2039',
+  rsaquo: '\u203a',
+  lsquo: '\u2018',
+  rsquo: '\u2019',
+  ldquo: '\u201c',
+  rdquo: '\u201d',
+  bull: '\u2022',
+  middot: '\u00b7',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+  deg: '\u00b0',
+  ordf: '\u00aa',
+  ordm: '\u00ba',
+  plusmn: '\u00b1',
+  times: '\u00d7',
+  divide: '\u00f7',
+  frac12: '\u00bd',
+  frac14: '\u00bc',
+  frac34: '\u00be',
+  sup1: '\u00b9',
+  sup2: '\u00b2',
+  sup3: '\u00b3',
+  micro: '\u00b5',
+  para: '\u00b6',
+  sect: '\u00a7',
+  acute: '\u00b4',
+  euro: '\u20ac',
+  pound: '\u00a3',
+  yen: '\u00a5',
+  cent: '\u00a2',
+  aacute: '\u00e1',
+  agrave: '\u00e0',
+  acirc: '\u00e2',
+  atilde: '\u00e3',
+  auml: '\u00e4',
+  eacute: '\u00e9',
+  egrave: '\u00e8',
+  ecirc: '\u00ea',
+  euml: '\u00eb',
+  iacute: '\u00ed',
+  igrave: '\u00ec',
+  icirc: '\u00ee',
+  iuml: '\u00ef',
+  oacute: '\u00f3',
+  ograve: '\u00f2',
+  ocirc: '\u00f4',
+  otilde: '\u00f5',
+  ouml: '\u00f6',
+  uacute: '\u00fa',
+  ugrave: '\u00f9',
+  ucirc: '\u00fb',
+  uuml: '\u00fc',
+  ccedil: '\u00e7',
+  ntilde: '\u00f1',
+  Aacute: '\u00c1',
+  Agrave: '\u00c0',
+  Acirc: '\u00c2',
+  Atilde: '\u00c3',
+  Auml: '\u00c4',
+  Eacute: '\u00c9',
+  Egrave: '\u00c8',
+  Ecirc: '\u00ca',
+  Euml: '\u00cb',
+  Iacute: '\u00cd',
+  Oacute: '\u00d3',
+  Ocirc: '\u00d4',
+  Otilde: '\u00d5',
+  Uacute: '\u00da',
+  Ccedil: '\u00c7',
+  Ntilde: '\u00d1'
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);/gi, (match, entity: string) => {
+    if (entity[0] === '#') {
+      const code =
+        entity[1]?.toLowerCase() === 'x'
+          ? Number.parseInt(entity.slice(2), 16)
+          : Number.parseInt(entity.slice(1), 10)
+      if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) {
+        try {
+          return String.fromCodePoint(code)
+        } catch {
+          return match
+        }
+      }
+      return match
+    }
+    const mapped = HTML_ENTITY_MAP[entity] ?? HTML_ENTITY_MAP[entity.toLowerCase()]
+    return mapped !== undefined ? mapped : match
+  })
+}
+
 function htmlToPlainText(html: string): { title: string; text: string } {
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-  const title = titleMatch ? decodeXmlEntities(titleMatch[1].replace(/<[^>]+>/g, '').trim()) : ''
-  const cleaned = html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<(?:nav|footer|aside|noscript)\b[^>]*>[\s\S]*?<\/(?:nav|footer|aside|noscript)>/gi, ' ')
-    .replace(/<\/(?:p|div|h1|h2|h3|h4|h5|h6|li|tr|section|article)>/gi, '\n')
+  const raw = String(html || '')
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(raw)
+  const title = titleMatch
+    ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+    : ''
+  const cleaned = raw
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(
+      /<(script|style|noscript|template|svg|canvas|iframe|form|button|select|option|textarea|nav|header|footer|aside)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+      ' '
+    )
+    .replace(/<\/?(?:script|style|noscript|template|svg|canvas|iframe|form|button|select|option|textarea|nav|header|footer|aside)\b[^>]*>/gi, ' ')
+    .replace(/<\/(?:p|div|h1|h2|h3|h4|h5|h6|li|tr|section|article|blockquote|pre|dt|dd|table|ul|ol)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
-  const text = decodeXmlEntities(cleaned)
+  const decoded = decodeHtmlEntities(cleaned)
+    .replace(/\u00a0/g, ' ')
     .replace(/[ \t]+/g, ' ')
+    .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+  const chromeLine =
+    /^(?:home|in[ií]cio|menu|buscar|assinar|entrar|cadastre-se|compartilhar|salvar|imprimir|voltar|remover an[uú]ncios|publicidade|an[uú]ncio|a\+|a-|1x|conte[uú]do feito por humanos)$/i
+  const lines: string[] = []
+  for (const rawLine of decoded.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+    if (line.length <= 2 && !/[\p{L}\p{N}]/u.test(line)) continue
+    if (chromeLine.test(line)) continue
+    if (lines.length > 0 && lines[lines.length - 1] === line) continue
+    lines.push(line)
+  }
+  const text = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
   return { title, text }
 }
 
@@ -513,9 +642,34 @@ export async function ingestSource(opts: {
       throw err
     }
     if (!res.ok) throw new Error(translateCore(locale, 'Falha ao acessar URL (HTTP {status})', { status: res.status }))
-    const rawHtml = res.body.toString('utf8')
-    const parsed = htmlToPlainText(rawHtml)
-    sections = extractMarkdownSections(parsed.text, locale)
+    const contentType = String(
+      (typeof res.headers?.get === 'function' ? res.headers.get('content-type') : undefined) ||
+        res.headers?.['content-type'] ||
+        res.headers?.['Content-Type'] ||
+        ''
+    ).toLowerCase()
+    const isPdf =
+      res.body.subarray(0, 5).toString('ascii') === '%PDF-' ||
+      contentType.includes('application/pdf') ||
+      /\.pdf(?:[?#]|$)/i.test(opts.url)
+    if (isPdf) {
+      const pdf = await extractPdfSections(res.body, locale)
+      sections = pdf.sections
+      pageCount = pdf.pageCount
+    } else {
+      const rawText = res.body.toString('utf8')
+      const looksLikeHtml =
+        contentType.includes('html') ||
+        contentType.includes('xml') ||
+        /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(rawText.slice(0, 2048)) ||
+        /<(?:article|main|p|div|h1)\b/i.test(rawText.slice(0, 4096))
+      if (looksLikeHtml) {
+        const parsed = htmlToPlainText(rawText)
+        sections = extractMarkdownSections(parsed.text, locale)
+      } else {
+        sections = extractMarkdownSections(rawText, locale)
+      }
+    }
   } else if (opts.kind === 'youtube') {
     if (!opts.url || !isSafePublicUrl(opts.url)) {
       throw new Error(translateCore(locale, 'URL do YouTube inválida.'))

@@ -384,6 +384,7 @@ export class StudioOrchestrator {
   private activeSourceJobs = 0
   private sourceIdleWaiters: Array<() => void> = []
   private autoTitleTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private sourceRepairPromise: Promise<void> | null = null
   private readonly maxConcurrentSourceJobs = 3
 
   constructor(bridge: HostBridge, llm?: LLMGateway, rag?: RagEngine) {
@@ -624,8 +625,104 @@ export class StudioOrchestrator {
     await this.storageMaintenancePromise
   }
 
+  private isDegradedSourceText(text: unknown): boolean {
+    const raw = String(text || '')
+    if (!raw.trim()) return false
+    if (/^\s*%PDF-|endobj|\/FlateDecode|\/Type\s*\/XRef/i.test(raw)) return true
+    if (/&(?:[a-z][a-z0-9]+|#\d+|#x[0-9a-f]+);/i.test(raw)) return true
+    if (/Pular para (?:o )?(?:conte|navega)|Skip to (?:main )?content/i.test(raw)) return true
+    if (/enable JavaScript|Client Challenge|Checking your browser/i.test(raw)) return true
+    return false
+  }
+
+  /**
+   * One-time repair for sources ingested before URL PDF detection and HTML
+   * cleanup existed, plus recovery of jobs left indexing by a worker restart.
+   */
+  async runSourceQualityRepairOnce(): Promise<void> {
+    if (!this.sourceRepairPromise) {
+      this.sourceRepairPromise = this.repairDegradedSourcesInner().catch((err) => {
+        this.bridge.log?.(
+          `Source quality repair failed: ${err instanceof Error ? err.message : String(err)}`
+        )
+      })
+    }
+    await this.sourceRepairPromise
+  }
+
+  private async repairDegradedSourcesInner(): Promise<void> {
+    const alreadyRepaired = await this.bridge.storage
+      .get<boolean>('source_ingestion_repair_v1')
+      .catch(() => false)
+    const sources = (await this.listAllForMaintenance('sources')) as SourceRecord[]
+    if (!Array.isArray(sources) || sources.length === 0) {
+      if (!alreadyRepaired) await this.bridge.storage.set('source_ingestion_repair_v1', true).catch(() => {})
+      return
+    }
+    const now = Date.now()
+    let repairedAny = false
+    for (const source of sources) {
+      if (!source || typeof source !== 'object' || !source.id || !source.projectId) continue
+      if (source.kind !== 'url' && source.kind !== 'youtube') continue
+      if (!source.originUrl) continue
+      const isStaleIndexing =
+        source.status === 'indexing' && now - Number(source.updatedAt || source.createdAt || 0) > 2 * 60_000
+      if (isStaleIndexing) {
+        await this.requeueSourceRecord(source).catch(() => {})
+        repairedAny = true
+        continue
+      }
+      if (alreadyRepaired || source.status === 'indexing') continue
+      let degraded = this.isDegradedSourceText(source.summary)
+      if (!degraded) {
+        try {
+          const sampleChunks = (await this.bridge.collections.list('chunks', {
+            where: { sourceId: source.id },
+            limit: 2
+          })) as Array<{ text?: string }>
+          degraded = this.isDegradedSourceText(sampleChunks.map((chunk) => chunk?.text || '').join('\n').slice(0, 2000))
+        } catch {
+          degraded = false
+        }
+      }
+      if (!degraded) continue
+      await this.requeueSourceRecord(source).catch(() => {})
+      repairedAny = true
+    }
+    if (!alreadyRepaired) {
+      await this.bridge.storage.set('source_ingestion_repair_v1', true).catch(() => {})
+    }
+    if (repairedAny) {
+      this.bridge.log?.('Requeued degraded URL sources for clean re-ingestion')
+    }
+  }
+
+  private async requeueSourceRecord(source: SourceRecord): Promise<void> {
+    await this.rag.removeSourceChunks(source.id).catch(() => {})
+    const retry: SourceRecord = {
+      ...source,
+      status: 'indexing',
+      contentHash: '',
+      totalChars: 0,
+      totalChunks: 0,
+      summary: '',
+      updatedAt: Date.now()
+    }
+    delete retry.errorReason
+    await this.bridge.collections.upsert('sources', retry as unknown as Record<string, unknown>)
+    this.enqueueSourceProcessing(source.id, {
+      projectId: source.projectId,
+      kind: source.kind,
+      title: source.title,
+      url: source.originUrl,
+      pinned: source.pinned,
+      locale: 'pt-BR'
+    })
+  }
+
   async listProjects(locale?: DocsLocale): Promise<ProjectRecord[]> {
     await this.runStorageMaintenanceOnce()
+    await this.runSourceQualityRepairOnce()
     return this.ensureOnboardingSampleProject(locale)
   }
 

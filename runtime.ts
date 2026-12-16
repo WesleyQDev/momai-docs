@@ -257,6 +257,7 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
     }
 
     case 'docs_route_sources': {
+      await studio.runSourceQualityRepairOnce()
       const sources = await bridge.collections.list('sources', {
         where: args.projectId ? { projectId: args.projectId } : undefined,
         limit: 200

@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { strToU8, zipSync } from 'fflate'
+import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { lookup } from 'node:dns/promises'
 import {
   assertSafePublicUrl,
@@ -21,6 +22,7 @@ import {
   MAX_SOURCE_FILE_BYTES
 } from '../src/core/rag/source-ingestor.ts'
 import { RagEngine, wrapUntrustedSourceBlock } from '../src/core/rag/rag-engine.ts'
+import { StudioOrchestrator } from '../src/core/studio-orchestrator.ts'
 import {
   discoverCuratedSources,
   evaluateDomain,
@@ -400,6 +402,120 @@ describe('TD-01 URL security policy', () => {
       })
     ).rejects.toThrow(/invalid|blocked|inválida|bloqueado/i)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('extracts PDF URLs as text and cleans HTML navigation and named entities', async () => {
+    const pdf = await PDFDocument.create()
+    const page = pdf.addPage([595, 842])
+    const font = await pdf.embedFont(StandardFonts.Helvetica)
+    page.drawText('Conteudo do PDF sobre fracoes e porcentagens', { x: 40, y: 760, size: 12, font })
+    const pdfBytes = Buffer.from(await pdf.save())
+
+    const html = [
+      '<!doctype html><html><head><title>Matem&aacute;tica b&aacute;sica</title></head><body>',
+      '<header><nav>MENU INICIAL Busque Assinar</nav></header>',
+      '<script>segredo()</script>',
+      '<main><h1>Matem&aacute;tica b&aacute;sica</h1>',
+      '<p>A Matem&aacute;tica b&aacute;sica envolve fra&ccedil;&otilde;es &mdash; muito bom.</p></main>',
+      '<footer>RODAPE DO SITE</footer></body></html>'
+    ].join('')
+
+    const fetchMock = vi.fn(async (url: any) => {
+      if (String(url).endsWith('.pdf')) {
+        return new Response(pdfBytes, { status: 200, headers: { 'content-type': 'application/pdf' } })
+      }
+      return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    lookupMock.mockResolvedValue([{ address: '93.184.216.34', family: 4 }])
+
+    const pdfRes = await ingestSource({
+      projectId: 'p1',
+      sourceId: 'pdf1',
+      kind: 'url',
+      url: 'https://public.example/aula.pdf',
+      locale: 'pt-BR'
+    })
+    const pdfText = pdfRes.sections.map((section) => section.text).join('\n')
+    expect(pdfText).toContain('Conteudo do PDF sobre fracoes')
+    expect(pdfText).not.toContain('%PDF-')
+
+    const htmlRes = await ingestSource({
+      projectId: 'p1',
+      sourceId: 'html1',
+      kind: 'url',
+      url: 'https://public.example/artigo',
+      locale: 'pt-BR'
+    })
+    const htmlText = htmlRes.sections.map((section) => section.text).join('\n')
+    expect(htmlText).toContain('Matemática básica')
+    expect(htmlText).toContain('frações — muito bom')
+    expect(htmlText).not.toContain('MENU INICIAL')
+    expect(htmlText).not.toContain('RODAPE DO SITE')
+    expect(htmlText).not.toContain('segredo')
+    expect(htmlText).not.toContain('&aacute;')
+  })
+
+  it('requeues degraded legacy URL sources and replaces their garbage chunks', async () => {
+    lookupMock.mockResolvedValue([{ address: '93.184.216.34', family: 4 }])
+    const bridge = createBridge()
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        '<html><body><main><p>Conteudo limpo e completo sobre fracoes, porcentagens e proporcionalidade para estudar com calma.</p></main></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }
+      )
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await bridge.collections.upsert('sources', {
+      id: 's-old',
+      projectId: 'p1',
+      kind: 'url',
+      title: 'Fonte antiga',
+      originUrl: 'https://public.example/artigo',
+      status: 'ready',
+      pinned: false,
+      active: true,
+      contentHash: '',
+      inputHash: 'legacy-input-hash',
+      totalChars: 100,
+      totalChunks: 1,
+      summary: '%PDF-1.5 lixo binario',
+      createdAt: 1,
+      updatedAt: 1
+    })
+    await bridge.collections.upsert('chunks', {
+      id: 'c-old',
+      projectId: 'p1',
+      sourceId: 's-old',
+      sourceTitle: 'Fonte antiga',
+      chunkIndex: 0,
+      pageOrSlide: 'p. 1',
+      sectionTitle: 'Lixo',
+      text: '%PDF-1.5 lixo binario',
+      contentHash: 'old-hash'
+    })
+    const studio = new StudioOrchestrator(
+      bridge,
+      {
+        getCapabilities: async () => null,
+        recommendedRetrievalConfig: () => ({ topK: 4, maxChunkChars: 1100, useOutlineFirst: false }),
+        completeText: async () => ({ text: 'Titulo', provider: 'mock', model: 'mock' })
+      } as any,
+      new RagEngine(bridge, { embed: async () => null })
+    )
+
+    await studio.runSourceQualityRepairOnce()
+    const queued = await bridge.collections.list('sources', { where: { id: 's-old' } })
+    expect(queued[0].status).toBe('indexing')
+    expect(await bridge.collections.list('chunks', { where: { sourceId: 's-old' } })).toHaveLength(0)
+
+    await studio.waitForPendingSources()
+    const finalRows = await bridge.collections.list('sources', { where: { id: 's-old' } })
+    expect(finalRows[0].status).toBe('ready')
+    expect(String(finalRows[0].summary)).toContain('Conteudo limpo e completo')
+    const finalChunks = await bridge.collections.list('chunks', { where: { sourceId: 's-old' } })
+    expect(finalChunks.length).toBeGreaterThan(0)
+    expect(String(finalChunks[0].text)).not.toContain('%PDF-')
   })
 })
 
