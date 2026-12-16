@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { selectDynamicVoicePair, renderPodcastArtifact, buildSilenceWav } from '../src/core/engines/podcast-engine.ts'
 import { renderSceneSvg, renderVideoArtifact } from '../src/core/engines/video-engine.ts'
-import { ensureVideoStoryboard } from '../src/core/engines/video-storyboard.ts'
+import { ensureVideoStoryboard, resolveVideoAspectRatio } from '../src/core/engines/video-storyboard.ts'
 import { buildSlotFillPrompt } from '../src/core/llm/prompts/v1/index.ts'
 import {
   exportFlashcardsCsvAndAnki,
@@ -156,6 +156,22 @@ describe('Podcast, Video SVG & Study/Data Engines', () => {
     expect(kept.scenes.map((scene) => scene.component)).toEqual(fullScenes.map((scene) => scene.component))
   })
 
+  it('defaults videos to horizontal 16:9 unless vertical is requested', () => {
+    expect(
+      resolveVideoAspectRatio({
+        templateId: 'video-dados',
+        templateOrientation: 'landscape',
+        text: 'Frações sem medo: aprenda com pizza, bolo e dinheiro'
+      })
+    ).toBe('16:9')
+    expect(resolveVideoAspectRatio({ templateId: 'video-vertical', templateOrientation: 'portrait' })).toBe('9:16')
+    expect(resolveVideoAspectRatio({ text: 'Faça um vídeo vertical sobre frações' })).toBe('9:16')
+    expect(resolveVideoAspectRatio({ text: 'Shorts para TikTok sobre matemática' })).toBe('9:16')
+    expect(
+      resolveVideoAspectRatio({ templateId: 'video-vertical', templateOrientation: 'portrait', text: 'Quero horizontal 16:9' })
+    ).toBe('16:9')
+  })
+
   it('adds storyboard quality rules for video prompts', () => {
     const prompt = buildSlotFillPrompt({
       toolId: 'video',
@@ -168,6 +184,7 @@ describe('Podcast, Video SVG & Study/Data Engines', () => {
     expect(prompt).toContain('VIDEO STORYBOARD QUALITY')
     expect(prompt).toContain('Never output a single-scene video')
     expect(prompt).toContain('5 to 7 distinct scenes')
+    expect(prompt).toContain('"aspectRatio": "16:9"')
   })
 
   it('fails loudly instead of outputting a mute video when every TTS call fails', async () => {

@@ -59,7 +59,7 @@ import {
 import { renderPptxAndPdf } from './engines/pptx-engine.ts'
 import { renderPodcastArtifact } from './engines/podcast-engine.ts'
 import { renderPngToJpg, renderSvgToPng, renderVideoArtifact } from './engines/video-engine.ts'
-import { ensureVideoStoryboard } from './engines/video-storyboard.ts'
+import { ensureVideoStoryboard, resolveVideoAspectRatio } from './engines/video-storyboard.ts'
 import {
   exportFlashcardsCsvAndAnki,
   renderMindMapOrTimelineSvg,
@@ -1260,6 +1260,14 @@ export class StudioOrchestrator {
         project?.profile
       )
     const template = localizeTemplate(selectedTemplate, locale)
+    const videoAspectRatio =
+      opts.toolId === 'video'
+        ? resolveVideoAspectRatio({
+            templateId: template.id,
+            templateOrientation: template.orientation,
+            text: `${opts.instructions || ''} ${project?.name || ''}`
+          })
+        : undefined
     const savedBrandKit = (await getBrandKitForProject(this.bridge, opts.projectId, locale)) || undefined
     const hasBrandOverrides = Boolean(
       opts.options?.brandLogoBase64 ||
@@ -1556,7 +1564,8 @@ export class StudioOrchestrator {
         instructions: effectiveInstructions,
         outlineJson,
         targetSizeHint,
-        speakerCount
+        speakerCount,
+        aspectRatio: videoAspectRatio
       })
 
       checkCancelled()
@@ -1650,6 +1659,7 @@ export class StudioOrchestrator {
         fallbackText: effectiveInstructions
       })
       structuredData.scenes = ensured.scenes
+      structuredData.aspectRatio = videoAspectRatio || '16:9'
     }
 
     const citations: CitationRef[] = reconcileCitations(structuredData.citations, ragRes.chunks, groundingMode)

@@ -11,6 +11,29 @@ export interface StoryboardScene {
   [key: string]: any
 }
 
+/**
+ * Resolves the output orientation. Video defaults to horizontal 16:9 unless
+ * the user explicitly asked for vertical/shorts/reels or selected the vertical
+ * template.
+ */
+export function resolveVideoAspectRatio(opts: {
+  templateId?: string | null
+  templateOrientation?: string | null
+  text?: string | null
+}): '16:9' | '9:16' {
+  const text = cleanText(opts.text)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+  const verticalPattern =
+    /\b(?:vertical|9\s*[:x]\s*16|shorts?|reels?|tiktok|stories|story|celular|portrait|retrato)\b/
+  const explicitHorizontalPattern = /\b(?:horizontal|16\s*[:x]\s*9|widescreen|paisagem|landscape)\b/
+  if (verticalPattern.test(text) && !explicitHorizontalPattern.test(text)) return '9:16'
+  if (explicitHorizontalPattern.test(text)) return '16:9'
+  if (opts.templateId === 'video-vertical' || opts.templateOrientation === 'portrait') return '9:16'
+  return '16:9'
+}
+
 export interface EnsureVideoStoryboardOptions {
   structuredData: Record<string, any>
   title?: string

@@ -136,6 +136,7 @@ export function buildSlotFillPrompt(opts: {
   outlineJson?: string
   targetSizeHint?: string
   speakerCount?: 1 | 2
+  aspectRatio?: '16:9' | '9:16'
 }): string {
   const slotSpec = opts.slots
     .map(
@@ -173,6 +174,7 @@ export function buildSlotFillPrompt(opts: {
     opts.toolId === 'video'
       ? [
         'VIDEO STORYBOARD QUALITY (REQUIRED):',
+        `- Set "aspectRatio": "${opts.aspectRatio || '16:9'}". Default is horizontal 16:9 unless the user explicitly requested vertical/Shorts/Reels or the selected template is vertical.`,
         '- Create 5 to 7 distinct scenes (absolute minimum 4) that each advance one clear idea. Never output a single-scene video unless the user explicitly requests one scene.',
         '- Scene 1 MUST be "TitleHeroScene" with a short hook; later scenes MUST vary components (AnimatedBulletListScene, ComparisonSplitScene, MetricCounterGridScene, BarChartScene, ProcessFlowScene, TimelineScene, ConceptMapScene, QuoteCalloutScene, TableHighlightScene) and end with SummaryTakeawaysScene.',
         '- Keep each narration between 15 and 30 spoken words (about 6 to 12 seconds) in fluid sentences. Fill items, metrics, quote, or imageQuery fields when the chosen component uses them.'
