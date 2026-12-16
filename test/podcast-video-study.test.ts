@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { selectDynamicVoicePair, renderPodcastArtifact, buildSilenceWav } from '../src/core/engines/podcast-engine.ts'
 import { renderSceneSvg, renderVideoArtifact } from '../src/core/engines/video-engine.ts'
+import { ensureVideoStoryboard } from '../src/core/engines/video-storyboard.ts'
+import { buildSlotFillPrompt } from '../src/core/llm/prompts/v1/index.ts'
 import {
   exportFlashcardsCsvAndAnki,
   renderMindMapOrTimelineSvg,
@@ -115,6 +117,80 @@ describe('Podcast, Video SVG & Study/Data Engines', () => {
     })
     expect(svg169).toContain('viewBox="0 0 1280 720"')
     expect(svg916).toContain('viewBox="0 0 1080 1920"')
+  })
+
+  it('expands a single-scene video storyboard into multiple scenes without rewriting full storyboards', () => {
+    const single = ensureVideoStoryboard({
+      title: 'Matemática básica em números',
+      structuredData: {
+        title: 'Matemática básica em números',
+        scenes: [
+          {
+            id: 's1',
+            component: 'TitleHeroScene',
+            heading: 'Da colheita ao Enem',
+            narration:
+              'Imagine uma colheita de laranjas sendo contada dia a dia. Uma viagem de moto planejada pelo consumo de gasolina. Um reservatório que ainda não está cheio. Nessas situações simples a matemática básica aparece.'
+          }
+        ]
+      }
+    })
+    expect(single.expanded).toBe(true)
+    expect(single.scenes.length).toBeGreaterThanOrEqual(4)
+    expect(single.scenes[0].component).toBe('TitleHeroScene')
+    expect(single.scenes[0].narration).not.toBe(single.scenes[1].narration)
+    expect(new Set(single.scenes.map((scene) => scene.id)).size).toBe(single.scenes.length)
+
+    const fullScenes = [
+      { id: 's1', component: 'TitleHeroScene', heading: 'Abertura', narration: 'Primeira cena.' },
+      { id: 's2', component: 'AnimatedBulletListScene', heading: 'Um', narration: 'Segunda cena.', items: ['A'] },
+      { id: 's3', component: 'ConceptMapScene', heading: 'Dois', narration: 'Terceira cena.', items: ['B'] },
+      { id: 's4', component: 'SummaryTakeawaysScene', heading: 'Fim', narration: 'Quarta cena.', items: ['C'] }
+    ]
+    const kept = ensureVideoStoryboard({
+      title: 'Teste',
+      structuredData: { scenes: fullScenes }
+    })
+    expect(kept.expanded).toBe(false)
+    expect(kept.scenes.map((scene) => scene.id)).toEqual(['s1', 's2', 's3', 's4'])
+    expect(kept.scenes.map((scene) => scene.component)).toEqual(fullScenes.map((scene) => scene.component))
+  })
+
+  it('adds storyboard quality rules for video prompts', () => {
+    const prompt = buildSlotFillPrompt({
+      toolId: 'video',
+      templateName: 'Vídeo Teste',
+      styleGuide: 'Narração clara.',
+      slots: templateRegistry.getById('video-quadro-branco')!.slots,
+      contextBlocks: 'Fonte sobre matemática básica.',
+      instructions: 'Explique matemática básica para o Enem.'
+    })
+    expect(prompt).toContain('VIDEO STORYBOARD QUALITY')
+    expect(prompt).toContain('Never output a single-scene video')
+    expect(prompt).toContain('5 to 7 distinct scenes')
+  })
+
+  it('fails loudly instead of outputting a mute video when every TTS call fails', async () => {
+    const tokens = templateRegistry.getById('video-quadro-branco')!.designTokens
+    await expect(
+      renderVideoArtifact({
+        tts: {
+          listVoices: async () => [],
+          getConfig: async () => ({ engine: 'phonon', voice: 'VozA', speed: 1.0 }),
+          synthesize: async () => {
+            throw new Error('TTS HTTP 403')
+          }
+        },
+        title: 'Vídeo sem áudio',
+        aspectRatio: '16:9',
+        disableRemoteImages: true,
+        scenes: [
+          { id: 's1', component: 'TitleHeroScene', heading: 'Abertura', narration: 'Primeira cena.' },
+          { id: 's2', component: 'AnimatedBulletListScene', heading: 'Fim', narration: 'Segunda cena.', items: ['A'] }
+        ],
+        tokens
+      })
+    ).rejects.toThrow(/TTS HTTP 403/)
   })
 
   it.skipIf(!ffmpegAvailable)('renders MP4 video with audio and MP3 track from SVG scenes with illustrative images via PNG rasterization', async () => {

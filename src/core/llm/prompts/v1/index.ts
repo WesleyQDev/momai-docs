@@ -105,10 +105,15 @@ export function buildOutlinePrompt(opts: {
     (opts.toolId === 'video' || opts.toolId === 'podcast') && opts.speakerCount === 2
       ? 'Dialogue format: plan the sections as a dynamic debate or conversation between two speakers, exchanging questions, counterpoints, and examples.'
       : ''
+  const videoOutlineHint =
+    opts.toolId === 'video'
+      ? 'VIDEO STORYBOARD OUTLINE: Plan 5 to 7 distinct scenes/beats that each cover one clear idea, with a concise opening hook and a practical closing takeaway. Never plan a single-scene video unless the user explicitly asks for it.'
+      : ''
   return [
     `Create a structured outline for a "${opts.toolId}" deliverable in the "${opts.templateName}" style.`,
     opts.targetSizeHint ? `Requested length or quantity: ${opts.targetSizeHint}` : '',
     dialogueHint,
+    videoOutlineHint,
     `User topic and instructions (focus 100% on this subject): ${opts.instructions || 'Synthesize the complete content from the sources.'}`,
     opts.sourceSummaries.trim() ? `Available source summaries:\n${opts.sourceSummaries}` : '',
     'TITLE RULE: Create an original, descriptive editorial title for this specific deliverable based on the actual subject matter of the content. Never copy raw source filenames (such as "Aula 01.pdf") or generic labels as the title.',
@@ -164,6 +169,16 @@ export function buildSlotFillPrompt(opts: {
       ? 'INTERACTIVE QUIZ (REQUIRED): Generate each "cards" item as a complete multiple-choice question with "front", exactly four plausible "options", one correct "correctIndex" from 0 to 3, "back" matching the correct option, a concise "explanation", and "citationLocator".'
       : ''
 
+  const videoRule =
+    opts.toolId === 'video'
+      ? [
+        'VIDEO STORYBOARD QUALITY (REQUIRED):',
+        '- Create 5 to 7 distinct scenes (absolute minimum 4) that each advance one clear idea. Never output a single-scene video unless the user explicitly requests one scene.',
+        '- Scene 1 MUST be "TitleHeroScene" with a short hook; later scenes MUST vary components (AnimatedBulletListScene, ComparisonSplitScene, MetricCounterGridScene, BarChartScene, ProcessFlowScene, TimelineScene, ConceptMapScene, QuoteCalloutScene, TableHighlightScene) and end with SummaryTakeawaysScene.',
+        '- Keep each narration between 15 and 30 spoken words (about 6 to 12 seconds) in fluid sentences. Fill items, metrics, quote, or imageQuery fields when the chosen component uses them.'
+      ].join('\n')
+      : ''
+
   const apostilaDepthRule =
     opts.toolId === 'apostila'
       ? [
@@ -189,6 +204,7 @@ export function buildSlotFillPrompt(opts: {
     'Creative freedom and composition: adapt structure, pacing, and block variety to strengthen the source-grounded content within the chosen visual style. Develop real, in-depth content about the user topic. Never write about the tool, diagramming, or template structure.',
     apostilaDepthRule,
     pptxVarietyRule,
+    videoRule,
     quizRule,
     mediaRule,
     speakerRule,

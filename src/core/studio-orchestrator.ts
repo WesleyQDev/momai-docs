@@ -59,6 +59,7 @@ import {
 import { renderPptxAndPdf } from './engines/pptx-engine.ts'
 import { renderPodcastArtifact } from './engines/podcast-engine.ts'
 import { renderPngToJpg, renderSvgToPng, renderVideoArtifact } from './engines/video-engine.ts'
+import { ensureVideoStoryboard } from './engines/video-storyboard.ts'
 import {
   exportFlashcardsCsvAndAnki,
   renderMindMapOrTimelineSvg,
@@ -1610,6 +1611,45 @@ export class StudioOrchestrator {
           Object.assign(structuredData, expandedRes.data)
         }
       }
+    }
+
+    if (opts.toolId === 'video') {
+      const initialScenes = Array.isArray(structuredData.scenes) ? structuredData.scenes : []
+      if (initialScenes.length < 4) {
+        reportProgress('reviewing', 68, tr('Ampliando o storyboard do vídeo...'))
+        const expandPrompt = buildRefinePrompt({
+          currentJson: JSON.stringify(structuredData),
+          instruction:
+            'Expand "scenes" into 5 to 7 distinct scenes (minimum 4). Keep the first scene as "TitleHeroScene", vary the other components, keep each narration between 15 and 30 spoken words, cover different ideas grounded in the sources, and end with SummaryTakeawaysScene. Return the complete JSON with the same schema and citations.',
+          contextBlocks: ragRes.contextText,
+          targetSizeHint
+        })
+        const expandedRes = await this.llm
+          .completeStructured({
+            system: systemPrompt,
+            user: expandPrompt,
+            schema: OPEN_OBJECT_SCHEMA,
+            slots: template.slots,
+            locale
+          })
+          .catch(() => null)
+        if (
+          expandedRes?.data &&
+          Array.isArray(expandedRes.data.scenes) &&
+          expandedRes.data.scenes.length > initialScenes.length
+        ) {
+          structuredData = { ...structuredData, ...expandedRes.data }
+          modelUsed = expandedRes.model
+          providerUsed = expandedRes.provider
+        }
+      }
+      const ensured = ensureVideoStoryboard({
+        structuredData,
+        title: String(structuredData.title || effectiveInstructions || template.name),
+        chunks: ragRes.chunks,
+        fallbackText: effectiveInstructions
+      })
+      structuredData.scenes = ensured.scenes
     }
 
     const citations: CitationRef[] = reconcileCitations(structuredData.citations, ragRes.chunks, groundingMode)

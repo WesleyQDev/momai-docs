@@ -92,6 +92,20 @@ export const RUNTIME_CATALOG: DocsCatalog = {
     de: 'Angehängtes Bild: {title}. Das aktive Modell unterstützt kein OCR.',
     it: 'Immagine allegata: {title}. Il modello attivo non supporta l’OCR.'
   },
+  'Ampliando o storyboard do vídeo...': {
+    'en-US': 'Expanding the video storyboard...',
+    es: 'Ampliando el guion gráfico del vídeo...',
+    fr: 'Extension du storyboard vidéo...',
+    de: 'Video-Storyboard wird erweitert...',
+    it: 'Ampliamento dello storyboard del video...'
+  },
+  'Falha ao gerar o áudio do vídeo. Tente novamente.': {
+    'en-US': 'Failed to generate the video audio. Please try again.',
+    es: 'No se pudo generar el audio del vídeo. Inténtalo de nuevo.',
+    fr: 'Impossible de générer l’audio de la vidéo. Veuillez réessayer.',
+    de: 'Das Video-Audio konnte nicht erzeugt werden. Bitte erneut versuchen.',
+    it: 'Impossibile generare l’audio del video. Riprova.'
+  },
   'Falha ao acessar a URL. Tente novamente.': {
     'en-US': 'Failed to access the URL. Please try again.',
     es: 'No se pudo acceder a la URL. Intentalo de nuevo.',

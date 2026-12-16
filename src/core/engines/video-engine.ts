@@ -794,33 +794,45 @@ export async function renderVideoArtifact(opts: {
     const clipPaths: string[] = []
     const audioPaths: string[] = []
     const rawAudioBuffers: Buffer[] = []
+    let ttsFailures = 0
+    let lastTtsError = ''
 
     for (let i = 0; i < scenes.length; i++) {
       const scene = scenes[i]
       const narrationText = (scene.narration || scene.heading || tr('Cena')).trim()
-      let audioBuf: Buffer
+      let audioBuf: Buffer = Buffer.alloc(0)
       let mimeType = 'audio/mpeg'
+      let ttsSucceeded = false
 
-      try {
-        const effectiveSpeaker = isDialogue
-          ? hasExplicitDialogue
-            ? scene.speaker || (i % 2 === 1 ? 'hostB' : 'hostA')
-            : i % 2 === 1
-              ? 'hostB'
-              : 'hostA'
-          : 'hostA'
-        const sceneVoice = effectiveSpeaker === 'hostB' && voiceB ? voiceB : voice
-        const spokenNarration = normalizeTtsNarration(narrationText) || narrationText
-        const synth = await tts.synthesize({
-          text: spokenNarration,
-          voice: sceneVoice,
-          engine: config.engine,
-          speed: config.speed
-        })
-        if (!synth?.audioBase64) throw new Error('Empty TTS audio')
-        audioBuf = Buffer.from(synth.audioBase64, 'base64')
-        mimeType = synth.mimeType || 'audio/mpeg'
-      } catch {
+      const effectiveSpeaker = isDialogue
+        ? hasExplicitDialogue
+          ? scene.speaker || (i % 2 === 1 ? 'hostB' : 'hostA')
+          : i % 2 === 1
+            ? 'hostB'
+            : 'hostA'
+        : 'hostA'
+      const sceneVoice = effectiveSpeaker === 'hostB' && voiceB ? voiceB : voice
+      const spokenNarration = normalizeTtsNarration(narrationText) || narrationText
+
+      for (let attempt = 0; attempt < 2 && !ttsSucceeded; attempt += 1) {
+        try {
+          const synth = await tts.synthesize({
+            text: spokenNarration,
+            voice: sceneVoice,
+            engine: config.engine,
+            speed: config.speed
+          })
+          if (!synth?.audioBase64) throw new Error('Empty TTS audio')
+          audioBuf = Buffer.from(synth.audioBase64, 'base64')
+          mimeType = synth.mimeType || 'audio/mpeg'
+          ttsSucceeded = true
+        } catch (err) {
+          lastTtsError = err instanceof Error ? err.message : String(err)
+        }
+      }
+
+      if (!ttsSucceeded) {
+        ttsFailures += 1
         const words = narrationText.split(/\s+/).filter(Boolean).length
         const fallbackMs = Math.max(2500, words * 360)
         audioBuf = buildSilenceWav(fallbackMs)
@@ -971,6 +983,11 @@ export async function renderVideoArtifact(opts: {
       } catch {
         // Record availability below if ffmpeg is missing or fails
       }
+    }
+
+    if (scenes.length > 0 && ttsFailures >= scenes.length) {
+      const detail = lastTtsError ? ` (${lastTtsError})` : ''
+      throw new Error(`${tr('Falha ao gerar o áudio do vídeo. Tente novamente.')}${detail}`)
     }
 
     const readyClips = clipPaths.filter((p) => fs.existsSync(p))
