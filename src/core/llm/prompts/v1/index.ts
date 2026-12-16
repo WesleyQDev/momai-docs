@@ -176,8 +176,10 @@ export function buildSlotFillPrompt(opts: {
         'VIDEO STORYBOARD QUALITY (REQUIRED):',
         `- Set "aspectRatio": "${opts.aspectRatio || '16:9'}". Default is horizontal 16:9 unless the user explicitly requested vertical/Shorts/Reels or the selected template is vertical.`,
         '- Create 5 to 7 distinct scenes (absolute minimum 4) that each advance one clear idea. Never output a single-scene video unless the user explicitly requests one scene.',
-        '- Scene 1 MUST be "TitleHeroScene" with a short hook; later scenes MUST vary components (AnimatedBulletListScene, ComparisonSplitScene, MetricCounterGridScene, BarChartScene, ProcessFlowScene, TimelineScene, ConceptMapScene, QuoteCalloutScene, TableHighlightScene) and end with SummaryTakeawaysScene.',
-        '- Keep each narration between 15 and 30 spoken words (about 6 to 12 seconds) in fluid sentences. Fill items, metrics, quote, or imageQuery fields when the chosen component uses them.'
+        '- Use ONLY these component values: "TitleHeroScene", "AnimatedBulletListScene", "ComparisonSplitScene", "MetricCounterGridScene", "BarChartScene", "ProcessFlowScene", "TimelineScene", "ConceptMapScene", "QuoteCalloutScene", "SourceImageSpotlightScene", "TableHighlightScene", "SummaryTakeawaysScene". Never invent other component names.',
+        '- Scene 1 MUST be "TitleHeroScene" with a short hook; vary the following components and end with "SummaryTakeawaysScene".',
+        '- Every scene narration must be 1 or 2 complete, fluid sentences of 15 to 30 spoken words (about 6 to 12 seconds), never fragments.',
+        '- Required fields by component: AnimatedBulletListScene, ConceptMapScene, ComparisonSplitScene, TimelineScene, ProcessFlowScene and SummaryTakeawaysScene MUST include 2 to 4 short "items" (max 8 words each) derived from that scene narration; MetricCounterGridScene and BarChartScene MUST include 2 to 4 numeric "metrics"; QuoteCalloutScene MUST include "quote". Fill "imageQuery" with 2 to 3 concrete English keywords when an image helps.'
       ].join('\n')
       : ''
 

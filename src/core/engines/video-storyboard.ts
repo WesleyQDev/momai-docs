@@ -51,6 +51,50 @@ const FALLBACK_COMPONENTS = [
   'ComparisonSplitScene'
 ]
 
+export const SUPPORTED_VIDEO_COMPONENTS = [
+  'TitleHeroScene',
+  'AnimatedBulletListScene',
+  'ComparisonSplitScene',
+  'MetricCounterGridScene',
+  'BarChartScene',
+  'ProcessFlowScene',
+  'TimelineScene',
+  'ConceptMapScene',
+  'QuoteCalloutScene',
+  'SourceImageSpotlightScene',
+  'TableHighlightScene',
+  'SummaryTakeawaysScene'
+] as const
+
+const SUPPORTED_COMPONENT_SET = new Set<string>(SUPPORTED_VIDEO_COMPONENTS)
+const COMPONENT_ALIASES: Record<string, string> = {
+  CardGridScene: 'AnimatedBulletListScene',
+  StepsScene: 'ProcessFlowScene',
+  WorkedExampleScene: 'AnimatedBulletListScene',
+  BulletListScene: 'AnimatedBulletListScene',
+  ChecklistScene: 'AnimatedBulletListScene',
+  GridScene: 'ConceptMapScene',
+  FlowScene: 'ProcessFlowScene',
+  QuoteScene: 'QuoteCalloutScene',
+  ChartScene: 'BarChartScene',
+  MetricsScene: 'MetricCounterGridScene',
+  TakeawaysScene: 'SummaryTakeawaysScene'
+}
+const ITEM_COMPONENTS = new Set([
+  'AnimatedBulletListScene',
+  'ConceptMapScene',
+  'ComparisonSplitScene',
+  'TimelineScene',
+  'ProcessFlowScene',
+  'SummaryTakeawaysScene'
+])
+
+export function normalizeVideoComponent(raw: unknown): string {
+  const component = String(raw || '').trim()
+  if (SUPPORTED_COMPONENT_SET.has(component)) return component
+  return COMPONENT_ALIASES[component] || 'AnimatedBulletListScene'
+}
+
 function cleanText(value: unknown): string {
   return String(value || '').replace(/\s+/g, ' ').trim()
 }
@@ -88,22 +132,13 @@ function headingFromText(text: string, fallback: string): string {
 }
 
 function itemsFromText(text: string): string[] {
-  const sentences = splitNarration(text)
-  const source = sentences.length >= 2 ? sentences : text.split(/[,;]+/)
-  const items = source
-    .map((part) => truncateText(cleanText(part).replace(/^\s*(?:[-*]|\d+[.)])\s*/, ''), 72))
+  const clean = cleanText(text)
+  if (!clean) return []
+  const sentences = clean
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => truncateText(part.replace(/^\s*(?:[-*]|\d+[.)])\s*/, ''), 96))
     .filter(Boolean)
-  if (items.length >= 2) return items.slice(0, 4)
-  const words = cleanText(text).split(/\s+/).filter(Boolean)
-  if (words.length >= 9) {
-    const third = Math.ceil(words.length / 3)
-    return [
-      truncateText(words.slice(0, third).join(' '), 72),
-      truncateText(words.slice(third, third * 2).join(' '), 72),
-      truncateText(words.slice(third * 2).join(' '), 72)
-    ].filter(Boolean)
-  }
-  return items.length > 0 ? items : []
+  return sentences.length >= 2 ? sentences.slice(0, 4) : []
 }
 
 function pickComponent(index: number, total: number): string {
@@ -150,12 +185,23 @@ function normalizeScenes(raw: unknown): StoryboardScene[] {
     const id = String(scene.id || `scene-${out.length + 1}`)
     if (seen.has(id)) continue
     seen.add(id)
+    const component = normalizeVideoComponent(scene.component)
+    const finalHeading = heading || headingFromText(narration, id)
+    const finalNarration = narration || finalHeading
+    let sceneItems = Array.isArray(scene.items)
+      ? scene.items.map((item: unknown) => cleanText(item)).filter(Boolean).slice(0, 6)
+      : []
+    if (ITEM_COMPONENTS.has(component) && sceneItems.length < 2) {
+      const derived = itemsFromText(finalNarration).slice(0, 4)
+      if (derived.length > sceneItems.length) sceneItems = derived
+    }
     out.push({
       ...scene,
       id,
-      component: String(scene.component || 'AnimatedBulletListScene'),
-      heading: heading || headingFromText(narration, id),
-      narration: narration || heading
+      component,
+      heading: finalHeading,
+      narration: finalNarration,
+      ...(sceneItems.length > 0 ? { items: sceneItems } : {})
     } as StoryboardScene)
   }
   return out

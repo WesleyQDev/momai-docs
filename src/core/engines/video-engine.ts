@@ -15,6 +15,7 @@ import {
   type PodcastTtsClient
 } from './podcast-engine.ts'
 import { fetchWikimediaImageDataUrl } from '../media/wikimedia-image.ts'
+import { normalizeVideoComponent } from './video-storyboard.ts'
 import { normalizeLocale, type DocsLocale } from '../i18n.ts'
 import { translateCore } from '../translate.ts'
 import {
@@ -97,6 +98,18 @@ function wrapSvgText(text: string, maxCharsPerLine: number, maxLines: number): s
       last.length + 3 <= maxCharsPerLine ? `${last}...` : `${last.slice(0, Math.max(1, maxCharsPerLine - 3))}...`
   }
   return lines.slice(0, maxLines)
+}
+
+function displaySceneItems(rawItems: string[] | undefined, narration: string): string[] {
+  const explicit = (rawItems || []).map(stripSourceTag).filter(Boolean).slice(0, 6)
+  if (explicit.length > 0) return explicit
+  const clean = stripSourceTag(narration)
+  if (!clean) return []
+  const sentences = clean
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  return sentences.length >= 2 ? sentences.slice(0, 4) : []
 }
 
 function extractSearchKeywords(raw: string): string {
@@ -207,7 +220,8 @@ export function renderSceneSvg(opts: {
   const revealLimit = opts.revealCount ?? Number.POSITIVE_INFINITY
   const showEl = (idx: number) => idx < revealLimit
   const cleanHeading = stripSourceTag(scene.heading)
-  const items = (scene.items || []).slice(0, 6).map(stripSourceTag).filter(Boolean)
+  const component = normalizeVideoComponent(scene.component)
+  const items = displaySceneItems(scene.items, scene.narration)
   const metrics = (scene.metrics || []).slice(0, 4)
   const hasImage = Boolean(safeImageDataUrl)
   const clipId = `scene-img-clip-${opts.sceneIndex}`
@@ -218,13 +232,15 @@ export function renderSceneSvg(opts: {
 
   const renderImageFrame = (box: { x: number; y: number; w: number; h: number }, revealIdx = 99) =>
     hasImage && showEl(revealIdx)
-      ? `<defs><clipPath id="${clipId}"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="14"/></clipPath></defs>` +
-        `<image href="${escapeXml(safeImageDataUrl)}" x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" preserveAspectRatio="xMidYMid meet" clip-path="url(#${clipId})"/>`
+      ? `<defs><clipPath id="${clipId}"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="18"/></clipPath></defs>` +
+        `<rect x="${box.x - 10}" y="${box.y - 10}" width="${box.w + 20}" height="${box.h + 20}" rx="26" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.92"/>` +
+        `<image href="${escapeXml(safeImageDataUrl)}" x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" preserveAspectRatio="xMidYMid meet" clip-path="url(#${clipId})"/>` +
+        `<rect x="${box.x - 10}" y="${box.y - 10}" width="${box.w + 20}" height="${box.h + 20}" rx="26" fill="none" stroke="${escapeXml(tokens.accent)}" stroke-width="2" opacity="0.4"/>`
       : ''
 
   const textColWidth = hasImage && !isVertical ? Math.round(w * 0.5) : w - 160
   const isCover =
-    scene.component === 'TitleHeroScene' ||
+    component === 'TitleHeroScene' ||
     (opts.sceneIndex === 0 && items.length === 0 && metrics.length === 0 && !scene.quote)
 
   let body = ''
@@ -234,13 +250,13 @@ export function renderSceneSvg(opts: {
     const fittedTitle = fitSvgTextLines(cleanHeading || tr('Apresentação'), baseTitleChars, 3)
     const titleLines = fittedTitle.lines
     const subtitleSource = items[0] || firstCompleteSentence(stripSourceTag(scene.narration), 160)
-    const titleFontSize = Math.round((isVertical ? 52 : 48) * fittedTitle.scale)
+    const titleFontSize = Math.round((isVertical ? 54 : 54) * fittedTitle.scale)
     const titleLineH = Math.round(titleFontSize * 1.28)
     const titleStartY = isVertical ? Math.round(h * 0.24) : Math.round(h * 0.35)
     const badgeY = titleStartY - 72
     const fittedSub = fitSvgTextLines(subtitleSource, hasImage && !isVertical ? 38 : isVertical ? 36 : 58, 3)
     const subLines = fittedSub.lines
-    const subFontSize = Math.round(23 * Math.max(0.85, fittedSub.scale))
+    const subFontSize = Math.round(25 * Math.max(0.85, fittedSub.scale))
 
     const titleSvg = titleLines
       .map(
@@ -268,35 +284,47 @@ export function renderSceneSvg(opts: {
       ${subSvg}
       ${renderImageFrame(imgBox, 1)}
     `
-  } else if (scene.component === 'SourceImageSpotlightScene' && hasImage) {
+  } else if (component === 'SourceImageSpotlightScene' && hasImage) {
     body = showEl(0)
       ? `
       <defs><clipPath id="${clipId}"><rect x="80" y="140" width="${w - 160}" height="${h - 215}" rx="16"/></clipPath></defs>
       <image href="${escapeXml(safeImageDataUrl)}" x="80" y="140" width="${w - 160}" height="${h - 215}" preserveAspectRatio="xMidYMid meet" clip-path="url(#${clipId})"/>
     `
       : ''
-  } else if (scene.component === 'MetricCounterGridScene' && metrics.length > 0) {
-    const gridW = hasImage && !isVertical ? textColWidth : w - 160
-    const cols = hasImage && !isVertical ? 1 : Math.min(metrics.length, 2)
-    const cardW = Math.round((gridW - (cols - 1) * 32) / cols)
+  } else if (component === 'MetricCounterGridScene' && metrics.length > 0) {
     const visibleMetrics = metrics.slice(0, hasImage && !isVertical ? 3 : 4)
+    const gridW = hasImage && !isVertical ? Math.round(w * 0.48) : w - 160
+    const cols = hasImage && !isVertical ? 1 : visibleMetrics.length === 3 ? 3 : Math.min(visibleMetrics.length, 2)
+    const rows = Math.max(1, Math.ceil(visibleMetrics.length / cols))
+    const gap = 24
+    const cardW = Math.round((gridW - gap * (cols - 1)) / cols)
+    const areaTop = 150
+    const areaH = h - areaTop - 54
+    const cardH = Math.min(rows === 1 ? 340 : 300, Math.round((areaH - gap * (rows - 1)) / rows))
+    const gridH = rows * cardH + gap * (rows - 1)
+    const startY = areaTop + Math.max(0, Math.round((areaH - gridH) / 2))
     body =
       visibleMetrics
         .map((m, idx) => {
           if (!showEl(idx)) return ''
           const col = idx % cols
           const row = Math.floor(idx / cols)
-          const x = 80 + col * (cardW + 32)
-          const y = 165 + row * 175
-          const labelLines = wrapSvgText(m.label, Math.max(18, Math.floor((cardW - 16) / 12)), 2)
+          const x = 80 + col * (cardW + gap)
+          const y = startY + row * (cardH + gap)
+          const valueSize = cardW < 280 ? 42 : cardW < 420 ? 54 : 64
+          const labelChars = Math.max(18, Math.floor((cardW - 56) / 12))
+          const labelLines = wrapSvgText(m.label, labelChars, 3)
+          const valueY = y + Math.round(cardH * 0.46)
           return `
-            <rect x="${x}" y="${y}" width="56" height="5" rx="2.5" fill="${escapeXml(tokens.accent)}"/>
-            <text x="${x}" y="${y + 56}" font-size="44" font-weight="800" fill="${escapeXml(tokens.accent)}">${escapeXml(m.value)}</text>
-            ${labelLines.map((l, li) => `<text x="${x}" y="${y + 92 + li * 26}" font-size="21" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
+            <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="24" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.92"/>
+            <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="24" fill="none" stroke="${escapeXml(tokens.border)}" stroke-width="1.5" opacity="0.7"/>
+            <rect x="${x + 26}" y="${y + 28}" width="54" height="5" rx="2.5" fill="${escapeXml(tokens.accent)}"/>
+            <text x="${x + 26}" y="${valueY}" font-size="${valueSize}" font-weight="800" fill="${escapeXml(tokens.accent)}">${escapeXml(m.value)}</text>
+            ${labelLines.map((l, li) => `<text x="${x + 26}" y="${valueY + 38 + li * 28}" font-size="21" font-weight="500" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
           `
         })
         .join('') + renderImageFrame(imgBox, visibleMetrics.length)
-  } else if (scene.component === 'QuoteCalloutScene' && scene.quote) {
+  } else if (component === 'QuoteCalloutScene' && scene.quote) {
     const qW = hasImage && !isVertical ? textColWidth : w - 160
     const qLines = wrapSvgText(`"${scene.quote.text}"`, hasImage && !isVertical ? 34 : 56, 4)
     body =
@@ -307,7 +335,7 @@ export function renderSceneSvg(opts: {
       <text x="116" y="435" font-size="21" font-weight="700" fill="${escapeXml(tokens.primary)}">- ${escapeXml(scene.quote.author || tr('Referência'))}</text>
     `
         : '') + renderImageFrame(imgBox, 1)
-  } else if (scene.component === 'BarChartScene' && metrics.length > 0) {
+  } else if (component === 'BarChartScene' && metrics.length > 0) {
     const chartW = hasImage && !isVertical ? textColWidth : w - 160
     const visibleMetrics = metrics.slice(0, 4)
     const numericVals = visibleMetrics.map((m) => {
@@ -331,7 +359,7 @@ export function renderSceneSvg(opts: {
           `
         })
         .join('') + renderImageFrame(imgBox, visibleMetrics.length)
-  } else if (scene.component === 'ConceptMapScene' && items.length >= 2 && !isVertical && !hasImage) {
+  } else if (component === 'ConceptMapScene' && items.length >= 2 && !isVertical && !hasImage) {
     const centerX = Math.round(w / 2)
     const centerY = 395
     const branches = items.slice(0, 4)
@@ -368,7 +396,7 @@ export function renderSceneSvg(opts: {
       <circle cx="${centerX}" cy="${centerY}" r="94" fill="${escapeXml(tokens.primary)}"/>
       ${rootLines.map((l, li) => `<text x="${centerX}" y="${rootY + li * 24}" text-anchor="middle" font-size="19" font-weight="700" fill="#FFFFFF">${escapeXml(l)}</text>`).join('')}
     `
-  } else if (scene.component === 'ComparisonSplitScene' && items.length >= 2) {
+  } else if (component === 'ComparisonSplitScene' && items.length >= 2) {
     const mid = Math.ceil(items.length / 2)
     const leftItems = items.slice(0, mid)
     const rightItems = items.slice(mid)
@@ -395,9 +423,9 @@ export function renderSceneSvg(opts: {
     body =
       renderCol(leftItems, 80, tokens.primary, 0) +
       renderCol(rightItems, 80 + colW + 40, tokens.accent, Math.min(2, leftItems.length))
-  } else if (scene.component === 'TimelineScene' || scene.component === 'ProcessFlowScene') {
+  } else if ((component === 'TimelineScene' || component === 'ProcessFlowScene') && items.length > 0) {
     const maxChars = hasImage && !isVertical ? 40 : 64
-    const listItems = (items.length > 0 ? items : wrapSvgText(stripSourceTag(scene.narration), maxChars, 3)).slice(0, 4)
+    const listItems = items.slice(0, 4)
     const sparse = listItems.length <= 2
     const stepY = sparse ? 150 : 114
     const startY = sparse ? 235 : 185
@@ -420,26 +448,95 @@ export function renderSceneSvg(opts: {
         .join('') +
       renderImageFrame(imgBox, listItems.length)
   } else {
-    const maxChars = hasImage && !isVertical ? 42 : 68
-    const listItems = items.length > 0 ? items : wrapSvgText(stripSourceTag(scene.narration), maxChars, 4)
-    const visible = listItems.slice(0, 4)
-    const sparse = visible.length <= 2
-    const stepY = sparse ? 148 : visible.length === 3 ? 118 : 96
-    const startY = sparse ? 235 : 185
-    const fontSize = sparse ? 26 : 23
-    body =
-      (!hasImage ? `<circle cx="${w - 90}" cy="${h - 90}" r="160" fill="${escapeXml(tokens.accent)}" opacity="0.05"/><circle cx="${w - 220}" cy="${h - 40}" r="90" fill="${escapeXml(tokens.primary)}" opacity="0.04"/>` : '') +
-      visible
-        .map((it, idx) => {
-          if (!showEl(idx)) return ''
-          const y = startY + idx * stepY
-          const lines = wrapSvgText(it, maxChars, sparse ? 3 : 2)
-          return `
-            <circle cx="92" cy="${y - 7}" r="6.5" fill="${escapeXml(tokens.accent)}"/>
-            ${lines.map((l, li) => `<text x="118" y="${y + li * (fontSize + 7)}" font-size="${fontSize}" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`).join('')}
-          `
-        })
-        .join('') + renderImageFrame(imgBox, visible.length)
+    const contentItems = items.slice(0, 6)
+    const textAreaW = hasImage && !isVertical ? textColWidth : w - 160
+    const bgDecor = hasImage
+      ? ''
+      : `<circle cx="${w - 110}" cy="${h - 90}" r="190" fill="${escapeXml(tokens.accent)}" opacity="0.05"/><circle cx="${w - 240}" cy="${h - 30}" r="100" fill="${escapeXml(tokens.primary)}" opacity="0.04"/>`
+
+    if (contentItems.length <= 1) {
+      const paragraph = stripSourceTag(scene.narration || scene.heading)
+      const fontSize = hasImage && !isVertical ? 31 : isVertical ? 32 : 38
+      const lineH = Math.round(fontSize * 1.38)
+      const chars = Math.max(24, Math.floor((textAreaW - 76) / (fontSize * 0.53)))
+      const lines = wrapSvgText(paragraph, chars, 5)
+      const blockH = Math.max(lineH, lines.length * lineH)
+      const cardTop = Math.max(148, Math.round((h + 110 - blockH) / 2) - 78)
+      const cardH = blockH + 118
+      const firstBaseline = cardTop + 78 + fontSize
+      body =
+        bgDecor +
+        (showEl(0)
+          ? `
+          <rect x="80" y="${cardTop}" width="${textAreaW}" height="${cardH}" rx="28" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.9"/>
+          <rect x="80" y="${cardTop}" width="${textAreaW}" height="${cardH}" rx="28" fill="none" stroke="${escapeXml(tokens.border)}" stroke-width="1.5" opacity="0.65"/>
+          <rect x="112" y="${cardTop + 32}" width="84" height="6" rx="3" fill="${escapeXml(tokens.accent)}"/>
+          ${lines
+            .map(
+              (line, li) =>
+                `<text x="116" y="${firstBaseline + li * lineH}" font-size="${fontSize}" font-weight="600" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(line)}</text>`
+            )
+            .join('')}
+        `
+          : '') + renderImageFrame(imgBox, 1)
+    } else {
+      const visible = contentItems
+      const gridW = hasImage && !isVertical ? textColWidth : w - 160
+      const cols =
+        hasImage && !isVertical
+          ? 1
+          : visible.length === 2
+            ? 2
+            : visible.length === 3
+              ? 3
+              : visible.length === 4
+                ? 2
+                : 3
+      const rows = Math.max(1, Math.ceil(visible.length / cols))
+      const gap = 20
+      const cardW = Math.round((gridW - gap * (cols - 1)) / cols)
+      const areaTop = 148
+      const areaH = h - areaTop - 54
+      const cardH = Math.round((areaH - gap * (rows - 1)) / rows)
+      const gridH = rows * cardH + gap * (rows - 1)
+      const startY = areaTop + Math.max(0, Math.round((areaH - gridH) / 2))
+      const compact = cols >= 3 && !isVertical
+      const fontSize = compact ? 23 : hasImage && !isVertical ? 25 : 29
+      const lineH = Math.round(fontSize * 1.38)
+      body =
+        bgDecor +
+        visible
+          .map((it, idx) => {
+            if (!showEl(idx)) return ''
+            const col = idx % cols
+            const row = Math.floor(idx / cols)
+            const x = 80 + col * (cardW + gap)
+            const y = startY + row * (cardH + gap)
+            const chars = Math.max(16, Math.floor((cardW - 92) / (fontSize * 0.53)))
+            const maxLines = Math.max(2, Math.floor((cardH - 104) / lineH))
+            const lines = wrapSvgText(it, chars, maxLines)
+            const blockH = lines.length * lineH
+            const availableTop = y + 74
+            const availableBottom = y + cardH - 24
+            const firstBaseline =
+              availableTop +
+              Math.max(0, Math.round((availableBottom - availableTop - blockH) / 2)) +
+              fontSize - 4
+            return `
+              <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="24" fill="${escapeXml(tokens.surfaceAlt)}" opacity="0.9"/>
+              <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="24" fill="none" stroke="${escapeXml(tokens.border)}" stroke-width="1.5" opacity="0.65"/>
+              <circle cx="${x + 42}" cy="${y + 42}" r="18" fill="${escapeXml(tokens.accent)}" opacity="0.18"/>
+              <text x="${x + 42}" y="${y + 49}" text-anchor="middle" font-size="20" font-weight="800" fill="${escapeXml(tokens.accent)}">${idx + 1}</text>
+              ${lines
+                .map(
+                  (l, li) =>
+                    `<text x="${x + 30}" y="${firstBaseline + li * lineH}" font-size="${fontSize}" font-weight="500" fill="${escapeXml(tokens.textPrimary)}">${escapeXml(l)}</text>`
+                )
+                .join('')}
+            `
+          })
+          .join('') + renderImageFrame(imgBox, visible.length)
+    }
   }
 
   const subText = (scene.narration || scene.heading || '').trim()
@@ -920,6 +1017,7 @@ export async function renderVideoArtifact(opts: {
           chains.push(
             `[${prevLabel}]fade=t=in:st=0:d=0.35:color=${bgHex},fade=t=out:st=${fadeOutStart}:d=0.35:color=${bgHex},format=yuv420p[vout]`
           )
+          chains.push(`[${audIdx}:a]loudnorm=I=-16:TP=-1.5:LRA=11[aout]`)
 
           await runFfmpeg(ffmpegBin, [
             '-y',
@@ -929,7 +1027,7 @@ export async function renderVideoArtifact(opts: {
             '-map',
             '[vout]',
             '-map',
-            `${audIdx}:a`,
+            '[aout]',
             '-c:v',
             'libx264',
             '-preset',
@@ -960,6 +1058,8 @@ export async function renderVideoArtifact(opts: {
             audPath,
             '-vf',
             `fade=t=in:st=0:d=0.35:color=${bgHex},fade=t=out:st=${fadeOutStart}:d=0.35:color=${bgHex}`,
+            '-af',
+            'loudnorm=I=-16:TP=-1.5:LRA=11',
             '-c:v',
             'libx264',
             '-preset',

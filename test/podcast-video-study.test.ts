@@ -156,6 +156,41 @@ describe('Podcast, Video SVG & Study/Data Engines', () => {
     expect(kept.scenes.map((scene) => scene.component)).toEqual(fullScenes.map((scene) => scene.component))
   })
 
+  it('normalizes unsupported scene components and fills missing list items from narration', () => {
+    const normalized = ensureVideoStoryboard({
+      title: 'Teste',
+      structuredData: {
+        scenes: [
+          { id: 's1', component: 'TitleHeroScene', heading: 'Abertura', narration: 'Primeira cena.' },
+          {
+            id: 's2',
+            component: 'CardGridScene',
+            heading: 'Cards',
+            narration: 'Primeiro ponto importante. Segundo ponto importante claro.'
+          },
+          {
+            id: 's3',
+            component: 'StepsScene',
+            heading: 'Passos',
+            narration: 'Etapa um do processo. Etapa dois do processo.'
+          },
+          { id: 's4', component: 'WorkedExampleScene', heading: 'Exemplo', narration: 'Veja o exemplo resolvido.' }
+        ]
+      }
+    })
+    expect(normalized.scenes.map((scene) => scene.component)).toEqual([
+      'TitleHeroScene',
+      'AnimatedBulletListScene',
+      'ProcessFlowScene',
+      'AnimatedBulletListScene'
+    ])
+    expect(normalized.scenes[1].items).toEqual([
+      'Primeiro ponto importante.',
+      'Segundo ponto importante claro.'
+    ])
+    expect(normalized.scenes[2].items).toHaveLength(2)
+  })
+
   it('defaults videos to horizontal 16:9 unless vertical is requested', () => {
     expect(
       resolveVideoAspectRatio({
