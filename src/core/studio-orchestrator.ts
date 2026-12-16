@@ -827,7 +827,7 @@ export class StudioOrchestrator {
   }
 
   async discoverSources(opts: { projectId: string; query: string; limit?: number; includeYouTube?: boolean; locale?: DocsLocale }) {
-    return discoverCuratedSources(opts)
+    return discoverCuratedSources({ ...opts, llm: this.llm })
   }
 
   async querySources(opts: {

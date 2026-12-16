@@ -3001,6 +3001,9 @@ export default function MomaiDocsPage() {
                           {suggestions.map((sug) => (
                             <div key={sug.id} className="p-2 rounded-lg bg-card border border-border space-y-1.5">
                               <div className="text-[11px] font-medium text-text line-clamp-2">{sug.title}</div>
+                              {sug.snippet && (
+                                <div className="text-[10px] text-text-muted line-clamp-2">{sug.snippet}</div>
+                              )}
                               <button
                                 onClick={() => void approveSuggestion(sug)}
                                 className="px-2 py-1 rounded bg-accent text-bg text-[10px] font-semibold"
@@ -4435,6 +4438,9 @@ export default function MomaiDocsPage() {
                                 <div className="min-w-0">
                                   <div className="font-medium text-text truncate">{sug.title || sug.url}</div>
                                   <div className="text-[10px] text-text-muted truncate">{sug.url}</div>
+                                  {sug.snippet && (
+                                    <div className="text-[10px] text-text-muted line-clamp-2">{sug.snippet}</div>
+                                  )}
                                 </div>
                                 <button
                                   type="button"

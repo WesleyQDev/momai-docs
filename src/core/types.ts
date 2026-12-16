@@ -125,6 +125,10 @@ export interface SourceSuggestion {
   publishedDate?: string
   snippet: string
   summary: string
+  relevanceScore?: number
+  usefulnessScore?: number
+  contentType?: string
+  selectionReason?: string
 }
 
 export interface BrandKit {
