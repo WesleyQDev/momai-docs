@@ -41,6 +41,8 @@ import {
 import { ErrorBoundary } from './ui/shared/ErrorBoundary'
 import {
   createOptimisticSource,
+  isPendingSourceStatus,
+  mergeRefreshedSources,
   mergeSavedSource,
   removeOptimisticSource
 } from './ui/shared/source-state'
@@ -210,6 +212,8 @@ export default function MomaiDocsPage() {
   const [projects, setProjects] = useState<any[]>(() => initialCache?.projects || [])
   const [activeProject, setActiveProject] = useState<any | null>(null)
   const [sources, setSources] = useState<any[]>([])
+  const sourcesRef = useRef<any[]>([])
+  sourcesRef.current = sources
   const [suggestions, setSuggestions] = useState<any[]>([])
   const [artifacts, setArtifacts] = useState<any[]>([])
   const [activeArtifact, setActiveArtifact] = useState<any | null>(null)
@@ -277,6 +281,13 @@ export default function MomaiDocsPage() {
     setChatBusy(activeChatIdsRef.current.size > 0)
   }
 
+  function markSuggestionApproving(key: string, active: boolean) {
+    const next = approvingSuggestionKeysRef.current
+    if (active) next.add(key)
+    else next.delete(key)
+    setApprovingSuggestionKeys(Array.from(next))
+  }
+
   useEffect(() => {
     syncFromMessages(chatMessages)
   }, [chatMessages, syncFromMessages])
@@ -312,7 +323,8 @@ export default function MomaiDocsPage() {
   const [busyMessage, setBusyMessage] = useState<string | null>(null)
   const [refineBusy, setRefineBusy] = useState(false)
   const [discoverBusy, setDiscoverBusy] = useState(false)
-  const [approvingSuggestionKey, setApprovingSuggestionKey] = useState<string | null>(null)
+  const [approvingSuggestionKeys, setApprovingSuggestionKeys] = useState<string[]>([])
+  const approvingSuggestionKeysRef = useRef<Set<string>>(new Set())
   const [inlineSourceBusy, setInlineSourceBusy] = useState(false)
   const [addLinkBusy, setAddLinkBusy] = useState(false)
   const [renameArtifactBusy, setRenameArtifactBusy] = useState(false)
@@ -625,6 +637,44 @@ export default function MomaiDocsPage() {
       cancelled = true
     }
   }, [locale])
+
+  const pendingPersistedSourceCount = sources.filter(
+    (source) => !String(source?.id || '').startsWith('temp-') && isPendingSourceStatus(source?.status)
+  ).length
+
+  useEffect(() => {
+    const projectId = activeProject?.id || activeProjectIdRef.current
+    if (!projectId || pendingPersistedSourceCount === 0) return
+    let cancelled = false
+    const refreshSources = async () => {
+      const requestStartedAt = Date.now()
+      const res = await sdk.api
+        .get(`/extensions/${EXT_ID}/sources`, { projectId, locale, _ts: requestStartedAt })
+        .catch(() => null)
+      if (cancelled) return
+      const parsed = unwrapApiResponse(res)
+      if (!parsed.ok || activeProjectIdRef.current !== projectId) return
+      const fetched = Array.isArray(parsed.data?.sources) ? parsed.data.sources : []
+      const prevById = new Map(sourcesRef.current.map((source) => [String(source?.id || ''), source]))
+      const failedSource = fetched.find(
+        (source: any) =>
+          source?.status === 'error' && prevById.get(String(source?.id || ''))?.status !== 'error'
+      )
+      if (failedSource) {
+        const reason = failedSource.errorReason ? `: ${failedSource.errorReason}` : ''
+        setErrorBanner(`${t('Erro ao adicionar fonte')}${reason}`)
+      }
+      setSources((prev) => mergeRefreshedSources(prev, fetched, requestStartedAt))
+    }
+    void refreshSources()
+    const timer = window.setInterval(() => {
+      void refreshSources()
+    }, 1500)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [activeProject?.id, pendingPersistedSourceCount, locale])
 
   async function bootstrap() {
     if (!initialCache) setLoading(true)
@@ -1220,8 +1270,6 @@ export default function MomaiDocsPage() {
     if (!files || !activeProjectIdRef.current) return
     setErrorBanner(null)
     const projectId = activeProjectIdRef.current
-    const currentProject = activeProject
-    let uploadedCount = 0
     for (const file of Array.from(files)) {
       if (activeProjectIdRef.current !== projectId) break
       const intakeError = validateFileForIntake(file, FILE_INTAKE_POLICIES.sourceFile)
@@ -1229,18 +1277,13 @@ export default function MomaiDocsPage() {
         setErrorBanner(formatFileIntakeError(intakeError, t))
         continue
       }
-      const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-      const optimistic = {
-        id: tempId,
+      const optimistic = createOptimisticSource({
         projectId,
         kind: 'file',
         title: file.name,
-        fileName: file.name,
-        status: 'indexing',
-        active: true,
-        totalChars: 0,
-        totalChunks: 0
-      }
+        fileName: file.name
+      })
+      const tempId = String(optimistic.id)
       setSources((prev) => [optimistic, ...prev])
       try {
         const base64 = await fileToBase64(file)
@@ -1252,43 +1295,24 @@ export default function MomaiDocsPage() {
           fileName: file.name,
           mimeType: file.type,
           contentBase64: base64,
-          deferAutoTitle: true
+          background: true
         })
         const parsed = unwrapApiResponse(res)
         if (activeProjectIdRef.current !== projectId) break
         if (parsed.ok && parsed.data?.source) {
-          uploadedCount += 1
-          setSources((prev) => [
-            parsed.data.source,
-            ...prev.filter((s) => s.id !== tempId && s.id !== parsed.data.source.id)
-          ])
+          setSources((prev) => mergeSavedSource(prev, tempId, parsed.data.source))
           if (parsed.data.project) applyUpdatedProject(parsed.data.project)
         } else {
-          setSources((prev) => prev.filter((s) => s.id !== tempId))
+          setSources((prev) => removeOptimisticSource(prev, tempId))
           const errMsg = parsed.error || parsed.data?.message
           if (errMsg) setErrorBanner(String(errMsg))
         }
       } catch (err: any) {
+        logUiError('handleFileDrop', err)
         if (activeProjectIdRef.current === projectId) {
-          setSources((prev) => prev.filter((s) => s.id !== tempId))
+          setSources((prev) => removeOptimisticSource(prev, tempId))
+          setErrorBanner(err?.message || t('Erro ao processar {name}', { name: file.name }))
         }
-        setErrorBanner(err?.message || t('Erro ao processar {name}', { name: file.name }))
-      }
-    }
-
-    if (uploadedCount > 0 && currentProject && !currentProject.titleLocked && activeProjectIdRef.current === projectId) {
-      try {
-        const titleRes = await sdk.api.post(`/extensions/${EXT_ID}/projects`, {
-          action: 'auto_title',
-          projectId,
-          locale
-        })
-        const parsedTitle = unwrapApiResponse(titleRes)
-        if (parsedTitle.ok && parsedTitle.data?.project && activeProjectIdRef.current === projectId) {
-          applyUpdatedProject(parsedTitle.data.project)
-        }
-      } catch {
-        // Non-fatal: keep existing project title if auto-title fails
       }
     }
   }
@@ -1315,6 +1339,7 @@ export default function MomaiDocsPage() {
         locale,
         projectId,
         kind,
+        background: true,
         ...(kind === 'text' ? { title, text: val } : { url: val })
       })
       const parsed = unwrapApiResponse(res)
@@ -1392,6 +1417,7 @@ export default function MomaiDocsPage() {
         locale,
         projectId,
         kind,
+        background: true,
         ...(kind === 'text' ? { title, text: cleanVal } : { url: cleanVal })
       })
       const parsed = unwrapApiResponse(res)
@@ -1399,7 +1425,6 @@ export default function MomaiDocsPage() {
         if (activeProjectIdRef.current === projectId) {
           setSources((prev) => mergeSavedSource(prev, tempId, parsed.data.source))
           if (parsed.data.project) applyUpdatedProject(parsed.data.project)
-          else void maybeAutoTitleProject(parsed.data.source.title || cleanVal, projectId)
         }
         return true
       }
@@ -1457,10 +1482,10 @@ export default function MomaiDocsPage() {
   }
 
   async function approveSuggestion(sug: any) {
-    if (!activeProjectIdRef.current || approvingSuggestionKey) return
+    const suggestionKey = String(sug.id || sug.url || '')
+    if (!activeProjectIdRef.current || approvingSuggestionKeysRef.current.has(suggestionKey)) return
     const projectId = activeProjectIdRef.current
     const kind = sug.kind === 'youtube' ? 'youtube' : 'url'
-    const suggestionKey = String(sug.id || sug.url || '')
     const optimistic = createOptimisticSource({
       projectId,
       kind,
@@ -1468,7 +1493,7 @@ export default function MomaiDocsPage() {
       url: sug.url
     })
     const tempId = String(optimistic.id)
-    setApprovingSuggestionKey(suggestionKey)
+    markSuggestionApproving(suggestionKey, true)
     setErrorBanner(null)
     setSources((prev) => [optimistic, ...prev])
     try {
@@ -1477,7 +1502,8 @@ export default function MomaiDocsPage() {
         projectId,
         kind,
         title: sug.title,
-        url: sug.url
+        url: sug.url,
+        background: true
       })
       const parsed = unwrapApiResponse(res)
       if (parsed.ok && parsed.data?.source) {
@@ -1503,7 +1529,7 @@ export default function MomaiDocsPage() {
         setErrorBanner(err?.message || t('Erro ao adicionar fonte'))
       }
     } finally {
-      setApprovingSuggestionKey((prev) => (prev === suggestionKey ? null : prev))
+      markSuggestionApproving(suggestionKey, false)
     }
   }
 
@@ -3030,7 +3056,16 @@ export default function MomaiDocsPage() {
                               {s.kind === 'url' || s.kind === 'youtube' ? <IconGlobe size={13} /> : <IconFileText size={13} />}
                             </div>
                             <div className="min-w-0">
-                              <div className="text-xs font-medium text-text truncate">{s.title}</div>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <div className="text-xs font-medium text-text truncate">{s.title}</div>
+                                {isPendingSourceStatus(s.status) && (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border-2 border-accent border-t-transparent animate-spin shrink-0"
+                                    title={t('Processando...')}
+                                    aria-label={t('Processando...')}
+                                  />
+                                )}
+                              </div>
                               <div className="text-[10px] text-text-muted uppercase">
                                 {s.kind} · {s.chunkCount ?? 1} {t("trechos")}
                               </div>
@@ -3058,11 +3093,11 @@ export default function MomaiDocsPage() {
                                 <div className="text-[10px] text-text-muted line-clamp-2">{sug.snippet}</div>
                               )}
                               <button
-                                disabled={approvingSuggestionKey !== null}
+                                disabled={approvingSuggestionKeys.includes(String(sug.id || sug.url || ''))}
                                 onClick={() => void approveSuggestion(sug)}
                                 className="px-2 py-1 rounded bg-accent text-bg text-[10px] font-semibold disabled:opacity-50"
                               >
-                                {approvingSuggestionKey === String(sug.id || sug.url || '') ? t('Adicionando...') : t("Importar fonte")}
+                                {approvingSuggestionKeys.includes(String(sug.id || sug.url || '')) ? t('Adicionando...') : t("Importar fonte")}
                               </button>
                             </div>
                           ))}
@@ -4505,7 +4540,7 @@ export default function MomaiDocsPage() {
                           <div className="space-y-1.5 max-h-[280px] overflow-y-auto pr-1">
                             {suggestions.map((sug: any, idx: number) => {
                               const suggestionKey = String(sug.id || sug.url || idx)
-                              const isApproving = approvingSuggestionKey === suggestionKey
+                              const isApproving = approvingSuggestionKeys.includes(suggestionKey)
                               return (
                                 <div
                                   key={sug.url || idx}
@@ -4520,7 +4555,7 @@ export default function MomaiDocsPage() {
                                   </div>
                                   <button
                                     type="button"
-                                    disabled={approvingSuggestionKey !== null}
+                                    disabled={isApproving}
                                     onClick={() => void approveSuggestion(sug)}
                                     className="h-7 px-2.5 rounded-lg bg-accent/15 text-accent text-[11px] font-semibold hover:bg-accent/25 shrink-0 disabled:opacity-50"
                                   >
@@ -4607,27 +4642,44 @@ export default function MomaiDocsPage() {
                       </div>
                     ) : (
                       <div className="space-y-1.5">
-                        {sources.map((src) => (
-                          <div
-                            key={src.id}
-                            className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-input/70 text-xs"
-                          >
-                            <span className="truncate text-text">{src.title}</span>
-                            {src.status === 'indexing' ? (
-                              <span className="text-[10px] text-accent shrink-0 animate-pulse">{t("Adicionando...")}</span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDialog({ kind: 'source', sourceId: src.id, sourceTitle: src.title })}
-                                title={t("Remover fonte")}
-                                aria-label={t("Remover fonte")}
-                                className="text-text-muted hover:text-error shrink-0"
-                              >
-                                <IconTrash size={12} />
-                              </button>
-                            )}
-                          </div>
-                        ))}
+                        {sources.map((src) => {
+                          const pending = isPendingSourceStatus(src.status)
+                          const failed = src.status === 'error'
+                          const errorText = failed ? String(src.errorReason || t('Erro ao adicionar fonte')) : ''
+                          return (
+                            <div
+                              key={src.id}
+                              className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-input/70 text-xs"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-text">{src.title}</div>
+                                {failed && (
+                                  <div className="text-[10px] text-error truncate" title={errorText}>
+                                    {errorText}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {pending && (
+                                  <span
+                                    className="w-3 h-3 rounded-full border-2 border-accent border-t-transparent animate-spin"
+                                    title={t('Processando...')}
+                                    aria-label={t('Processando...')}
+                                  />
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDialog({ kind: 'source', sourceId: src.id, sourceTitle: src.title })}
+                                  title={t("Remover fonte")}
+                                  aria-label={t("Remover fonte")}
+                                  className="text-text-muted hover:text-error shrink-0"
+                                >
+                                  <IconTrash size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })}
                       </div>
                     )}
                   </div>

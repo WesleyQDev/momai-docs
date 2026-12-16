@@ -286,7 +286,7 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
         await bridge.collections.upsert('sources', updated)
         return { ok: true, source: updated }
       }
-      const source = await studio.addSource({
+      const sourceOpts = {
         projectId: args.projectId,
         kind: args.kind,
         title: args.title,
@@ -297,19 +297,24 @@ export async function execute(toolName: string, args: Record<string, any> = {}):
         url: args.url,
         pinned: args.pinned,
         locale
-      })
-      const updatedProject = args.deferAutoTitle
-        ? null
-        : await studio
-            .maybeAutoTitleProjectFromSources(args.projectId, locale)
-            .catch((err) => {
-              bridge.log?.(
-                `Auto-title after source add failed for project ${args.projectId}: ${
-                  err instanceof Error ? err.message : String(err)
-                }`
-              )
-              return null
-            })
+      }
+      const runInBackground = args.background === true
+      const source = runInBackground
+        ? await studio.enqueueSource(sourceOpts)
+        : await studio.addSource(sourceOpts)
+      const updatedProject =
+        runInBackground || args.deferAutoTitle
+          ? null
+          : await studio
+              .maybeAutoTitleProjectFromSources(args.projectId, locale)
+              .catch((err) => {
+                bridge.log?.(
+                  `Auto-title after source add failed for project ${args.projectId}: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`
+                )
+                return null
+              })
       return { ok: true, source, ...(updatedProject ? { project: updatedProject } : {}) }
     }
 

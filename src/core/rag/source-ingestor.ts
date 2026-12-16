@@ -33,6 +33,37 @@ function isBlockedUrlFailure(err: unknown): boolean {
   return err instanceof UrlPolicyError || err instanceof ResponseLimitError
 }
 
+function isRetryableFetchFailure(err: unknown): boolean {
+  if (err instanceof ResponseLimitError) return false
+  if (err instanceof UrlPolicyError) return err.code === 'dns_failed'
+  return true
+}
+
+async function fetchPublicResourceWithRetry(
+  rawUrl: string,
+  opts: Parameters<typeof fetchPublicResource>[1],
+  locale: DocsLocale,
+  attempts = 3
+) {
+  let lastErr: unknown
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await fetchPublicResource(rawUrl, opts)
+    } catch (err) {
+      lastErr = err
+      if (!isRetryableFetchFailure(err) || attempt === attempts - 1) break
+      await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)))
+    }
+  }
+  if (lastErr instanceof Error && !isBlockedUrlFailure(lastErr)) {
+    const cause = (lastErr as Error & { cause?: { code?: string; message?: string } }).cause
+    const detail = cause?.code || cause?.message
+    const base = translateCore(locale, 'Falha ao acessar a URL. Tente novamente.')
+    throw new Error(detail ? `${base} (${String(detail)})` : base)
+  }
+  throw lastErr
+}
+
 export function decodeBase64Bounded(
   raw: string,
   maxBytes = MAX_SOURCE_FILE_BYTES
@@ -463,11 +494,18 @@ export async function ingestSource(opts: {
     }
     let res
     try {
-      res = await fetchPublicResource(opts.url, {
-        maxBytes: MAX_FETCH_BYTES,
-        headers: { 'User-Agent': 'Mozilla/5.0 MomAI-Docs/1.0' },
-        timeoutMs: 15_000
-      })
+      res = await fetchPublicResourceWithRetry(
+        opts.url,
+        {
+          maxBytes: MAX_FETCH_BYTES,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 MomAI-Docs/1.0',
+            Accept: 'text/html,application/xhtml+xml,application/pdf,*/*;q=0.8'
+          },
+          timeoutMs: 15_000
+        },
+        locale
+      )
     } catch (err) {
       if (isBlockedUrlFailure(err)) {
         throw new Error(translateCore(locale, 'URL inválida ou endereço privado/local bloqueado por segurança.'))
@@ -484,14 +522,18 @@ export async function ingestSource(opts: {
     }
     let res
     try {
-      res = await fetchPublicResource(opts.url, {
-        maxBytes: MAX_FETCH_BYTES,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-          'Accept-Language': `${locale},en;q=0.8`
+      res = await fetchPublicResourceWithRetry(
+        opts.url,
+        {
+          maxBytes: MAX_FETCH_BYTES,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Accept-Language': `${locale},en;q=0.8`
+          },
+          timeoutMs: 15_000
         },
-        timeoutMs: 15_000
-      })
+        locale
+      )
     } catch (err) {
       if (isBlockedUrlFailure(err)) {
         throw new Error(translateCore(locale, 'URL do YouTube inválida.'))

@@ -47,3 +47,24 @@ export function mergeSavedSource(prev: any[], tempId: string, saved: any): any[]
 export function removeOptimisticSource(prev: any[], tempId: string): any[] {
   return prev.filter((source) => source?.id !== tempId)
 }
+
+export function isPendingSourceStatus(status: unknown): boolean {
+  return status === 'queued' || status === 'extracting' || status === 'indexing'
+}
+
+/**
+ * Merges a polled server snapshot with local placeholders and any source that
+ * was created after the poll request started (avoids a stale response erasing
+ * a source that was just persisted).
+ */
+export function mergeRefreshedSources(prev: any[], fetched: any[], requestStartedAt: number): any[] {
+  const tempItems = prev.filter((source) => String(source?.id || '').startsWith('temp-'))
+  const fetchedIds = new Set(fetched.map((source) => String(source?.id || '')))
+  const newerPending = prev.filter((source) => {
+    const id = String(source?.id || '')
+    if (!id || id.startsWith('temp-') || fetchedIds.has(id)) return false
+    if (!isPendingSourceStatus(source?.status)) return false
+    return Number(source?.createdAt || 0) >= requestStartedAt
+  })
+  return [...tempItems, ...newerPending, ...fetched]
+}

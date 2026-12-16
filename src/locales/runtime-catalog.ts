@@ -92,6 +92,13 @@ export const RUNTIME_CATALOG: DocsCatalog = {
     de: 'Angehängtes Bild: {title}. Das aktive Modell unterstützt kein OCR.',
     it: 'Immagine allegata: {title}. Il modello attivo non supporta l’OCR.'
   },
+  'Falha ao acessar a URL. Tente novamente.': {
+    'en-US': 'Failed to access the URL. Please try again.',
+    es: 'No se pudo acceder a la URL. Intentalo de nuevo.',
+    fr: "Impossible d'acceder a l'URL. Veuillez reessayer.",
+    de: 'Die URL konnte nicht aufgerufen werden. Bitte erneut versuchen.',
+    it: "Impossibile accedere all'URL. Riprova."
+  },
   'Falha ao acessar URL (HTTP {status})': {
     'en-US': 'Failed to access URL (HTTP {status})',
     es: 'No se pudo acceder a la URL (HTTP {status})',

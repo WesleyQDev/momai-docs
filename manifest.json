@@ -245,7 +245,8 @@
           "text": { "type": "string" },
           "pinned": { "type": "boolean" },
           "active": { "type": "boolean" },
-          "deferAutoTitle": { "type": "boolean", "description": "Skip automatic project title update until a batch finishes" }
+          "deferAutoTitle": { "type": "boolean", "description": "Skip automatic project title update until a batch finishes" },
+          "background": { "type": "boolean", "description": "Persist the source placeholder immediately and finish extraction/indexing in the background" }
         }
       }
     },

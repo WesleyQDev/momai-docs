@@ -359,6 +359,19 @@ export interface TrialState {
   generationsCount: number
 }
 
+export interface AddSourceOptions {
+  projectId: string
+  kind: 'file' | 'url' | 'youtube' | 'text'
+  title?: string
+  fileName?: string
+  mimeType?: string
+  contentBase64?: string
+  text?: string
+  url?: string
+  pinned?: boolean
+  locale?: DocsLocale
+}
+
 export class StudioOrchestrator {
   public readonly bridge: HostBridge
   public readonly llm: LLMGateway
@@ -366,6 +379,11 @@ export class StudioOrchestrator {
 
   private cancelledRequestIds = new Set<string>()
   private completedByRequestId = new Map<string, ArtifactRecord>()
+  private sourceJobQueue: Array<{ sourceId: string; opts: AddSourceOptions }> = []
+  private activeSourceJobs = 0
+  private sourceIdleWaiters: Array<() => void> = []
+  private autoTitleTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly maxConcurrentSourceJobs = 3
 
   constructor(bridge: HostBridge, llm?: LLMGateway, rag?: RagEngine) {
     this.bridge = bridge
@@ -692,18 +710,7 @@ export class StudioOrchestrator {
     return { ok: true }
   }
 
-  async addSource(opts: {
-    projectId: string
-    kind: 'file' | 'url' | 'youtube' | 'text'
-    title?: string
-    fileName?: string
-    mimeType?: string
-    contentBase64?: string
-    text?: string
-    url?: string
-    pinned?: boolean
-    locale?: DocsLocale
-  }): Promise<SourceRecord> {
+  async addSource(opts: AddSourceOptions): Promise<SourceRecord> {
     const sourceId = `src-${randomUUID().slice(0, 8)}`
     const now = Date.now()
     const inputHash = this.computeSourceInputHash(opts)
@@ -794,6 +801,230 @@ export class StudioOrchestrator {
     }
     await this.bridge.collections.upsert('sources', record as unknown as Record<string, unknown>)
     return record
+  }
+
+  /**
+   * Adds a source placeholder immediately and processes the expensive
+   * extraction/indexing in a bounded background queue. The UI can show the
+   * source right away and keep adding others without waiting on network I/O.
+   */
+  async enqueueSource(opts: AddSourceOptions): Promise<SourceRecord> {
+    const now = Date.now()
+    const inputHash = this.computeSourceInputHash(opts)
+
+    if (inputHash) {
+      const existingByInput = (await this.bridge.collections.list('sources', {
+        where: { projectId: opts.projectId, inputHash },
+        limit: 1
+      })) as SourceRecord[]
+      const existing = existingByInput[0]
+      if (existing) {
+        if (existing.status !== 'error') return existing
+        const retry: SourceRecord = {
+          ...existing,
+          status: 'indexing',
+          totalChars: 0,
+          totalChunks: 0,
+          updatedAt: now
+        }
+        delete retry.errorReason
+        await this.bridge.collections.upsert('sources', retry as unknown as Record<string, unknown>)
+        this.enqueueSourceProcessing(retry.id, opts)
+        return retry
+      }
+    }
+
+    const sourceId = `src-${randomUUID().slice(0, 8)}`
+    const title = String(opts.title || opts.fileName || opts.url || '').trim() || 'Fonte'
+    const placeholder: SourceRecord = {
+      id: sourceId,
+      projectId: opts.projectId,
+      kind: opts.kind,
+      title,
+      ...(opts.url ? { originUrl: opts.url } : {}),
+      ...(opts.fileName ? { fileName: opts.fileName } : {}),
+      ...(opts.mimeType ? { mimeType: opts.mimeType } : {}),
+      status: 'indexing',
+      pinned: Boolean(opts.pinned),
+      active: true,
+      contentHash: '',
+      ...(inputHash ? { inputHash } : {}),
+      totalChars: 0,
+      totalChunks: 0,
+      summary: '',
+      createdAt: now,
+      updatedAt: now
+    }
+    await this.bridge.collections.upsert('sources', placeholder as unknown as Record<string, unknown>)
+    this.enqueueSourceProcessing(sourceId, opts)
+    return placeholder
+  }
+
+  private enqueueSourceProcessing(sourceId: string, opts: AddSourceOptions): void {
+    this.sourceJobQueue.push({ sourceId, opts })
+    this.drainSourceJobQueue()
+  }
+
+  private drainSourceJobQueue(): void {
+    while (this.activeSourceJobs < this.maxConcurrentSourceJobs && this.sourceJobQueue.length > 0) {
+      const job = this.sourceJobQueue.shift()
+      if (!job) break
+      this.activeSourceJobs += 1
+      void this.processPendingSource(job.sourceId, job.opts)
+        .catch((err) => {
+          this.bridge.log?.(
+            `Source processing crashed for ${job.sourceId}: ${err instanceof Error ? err.message : String(err)}`
+          )
+        })
+        .finally(() => {
+          this.activeSourceJobs -= 1
+          if (this.sourceJobQueue.length > 0) {
+            this.drainSourceJobQueue()
+          } else if (this.activeSourceJobs === 0) {
+            const waiters = this.sourceIdleWaiters.splice(0)
+            for (const resolve of waiters) resolve()
+          }
+        })
+    }
+  }
+
+  /** Waits for queued source jobs to settle; useful for tests and diagnostics. */
+  async waitForPendingSources(): Promise<void> {
+    if (this.activeSourceJobs === 0 && this.sourceJobQueue.length === 0) return
+    await new Promise<void>((resolve) => this.sourceIdleWaiters.push(resolve))
+  }
+
+  private scheduleAutoTitle(projectId: string, locale?: DocsLocale): void {
+    if (!projectId) return
+    const existing = this.autoTitleTimers.get(projectId)
+    if (existing) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      this.autoTitleTimers.delete(projectId)
+      void this.maybeAutoTitleProjectFromSources(projectId, locale)
+    }, 700)
+    if (typeof timer.unref === 'function') timer.unref()
+    this.autoTitleTimers.set(projectId, timer)
+  }
+
+  private async processPendingSource(sourceId: string, opts: AddSourceOptions): Promise<void> {
+    const lookupSource = async () =>
+      ((await this.bridge.collections.list('sources', {
+        where: { id: sourceId },
+        limit: 1
+      })) as SourceRecord[])[0] || null
+
+    const placeholder = await lookupSource()
+    if (!placeholder) return
+
+    try {
+      const ingested = await ingestSource({
+        projectId: opts.projectId,
+        sourceId,
+        kind: opts.kind,
+        title: opts.title,
+        fileName: opts.fileName,
+        mimeType: opts.mimeType,
+        contentBase64: opts.contentBase64,
+        text: opts.text,
+        url: opts.url,
+        locale: opts.locale,
+        llm: this.llm,
+        bridge: this.bridge
+      })
+
+      const existing = (await this.bridge.collections.list('sources', {
+        where: { projectId: opts.projectId, contentHash: ingested.contentHash },
+        limit: 5
+      })) as SourceRecord[]
+      const duplicate = existing.find((row) => row.id !== sourceId)
+      if (duplicate) {
+        await this.removeSessionFiles(
+          `sources/${opts.projectId}/${sourceId}/`,
+          (ingested.extractedImages || [])
+            .map((image) => image?.relativePath)
+            .filter((value): value is string => typeof value === 'string' && value.length > 0)
+        )
+        await this.deleteRowsWhere('sources', { id: sourceId })
+        return
+      }
+
+      if (!(await lookupSource())) {
+        await this.removeSessionFiles(`sources/${opts.projectId}/${sourceId}/`)
+        return
+      }
+
+      const caps = await this.llm.getCapabilities().catch(() => null)
+      const maxChunkChars = caps ? this.llm.recommendedRetrievalConfig(caps).maxChunkChars : 1100
+      const chunks = chunkSections({
+        projectId: opts.projectId,
+        sourceId,
+        sourceTitle: ingested.title,
+        sections: ingested.sections,
+        maxChunkChars
+      })
+
+      if (chunks.length > 0) {
+        try {
+          await upsertManyBatched(
+            this.bridge,
+            'chunks',
+            chunks as unknown as Array<Record<string, unknown>>
+          )
+        } catch (err) {
+          void this.rag.removeSourceChunks(sourceId).catch(() => { })
+          throw err
+        }
+      }
+
+      const current = await lookupSource()
+      if (!current) {
+        await this.rag.removeSourceChunks(sourceId).catch(() => { })
+        await this.removeSessionFiles(`sources/${opts.projectId}/${sourceId}/`)
+        return
+      }
+
+      const now = Date.now()
+      const inputHash = current.inputHash || this.computeSourceInputHash(opts)
+      const record: SourceRecord = {
+        ...current,
+        title: ingested.title,
+        status: 'ready',
+        contentHash: ingested.contentHash,
+        ...(inputHash ? { inputHash } : {}),
+        totalChars: ingested.totalChars,
+        totalChunks: chunks.length,
+        ...(ingested.pageCount !== undefined ? { pageCount: ingested.pageCount } : {}),
+        summary: ingested.summary,
+        ...(ingested.extractedImages?.length ? { extractedImages: ingested.extractedImages } : {}),
+        lastSyncedAt: now,
+        updatedAt: now
+      }
+      delete record.errorReason
+      await this.bridge.collections.upsert('sources', record as unknown as Record<string, unknown>)
+      if (chunks.length > 0) void this.rag.indexChunks(chunks).catch(() => { })
+      this.scheduleAutoTitle(opts.projectId, opts.locale)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      this.bridge.log?.(`Source ingestion failed for ${sourceId}: ${message}`)
+      await this.rag.removeSourceChunks(sourceId).catch(() => { })
+      await this.removeSessionFiles(`sources/${opts.projectId}/${sourceId}/`).catch(() => { })
+      try {
+        const latest = await lookupSource()
+        if (latest) {
+          const failed: SourceRecord = {
+            ...latest,
+            status: 'error',
+            errorReason: message,
+            totalChars: 0,
+            totalChunks: 0,
+            updatedAt: Date.now()
+          }
+          await this.bridge.collections.upsert('sources', failed as unknown as Record<string, unknown>)
+        }
+      } catch {
+        // Best-effort status update; the job queue must keep draining.
+      }
+    }
   }
 
   async maybeAutoTitleProjectFromSources(

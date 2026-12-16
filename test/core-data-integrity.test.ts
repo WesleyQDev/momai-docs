@@ -1063,6 +1063,44 @@ describe('Storage lifecycle and TTS cache (TD-11)', () => {
     expect(filesAfter[0]).toContain(first.id)
   })
 
+  it('returns a source placeholder immediately and finalizes indexing in the background', async () => {
+    const fake = createFakeBridge()
+    const studio = createOrchestrator(fake.bridge, createMockLlm())
+    const placeholder = await studio.enqueueSource({
+      projectId: 'p-bg',
+      kind: 'text',
+      title: 'Nota em segundo plano',
+      text: '# Topico\n\nConteudo suficiente para gerar pelo menos um trecho indexado no projeto.'
+    })
+    expect(placeholder.status).toBe('indexing')
+    expect(placeholder.totalChunks).toBe(0)
+
+    await studio.waitForPendingSources()
+    const rows = await fake.bridge.collections.list('sources', { where: { projectId: 'p-bg' } })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].id).toBe(placeholder.id)
+    expect(rows[0].status).toBe('ready')
+    expect(Number(rows[0].totalChunks)).toBeGreaterThan(0)
+    const chunks = await fake.bridge.collections.list('chunks', { where: { projectId: 'p-bg' } })
+    expect(chunks.length).toBeGreaterThan(0)
+  })
+
+  it('marks background ingestion failures on the source instead of failing the add request', async () => {
+    const fake = createFakeBridge()
+    const studio = createOrchestrator(fake.bridge, createMockLlm())
+    const placeholder = await studio.enqueueSource({
+      projectId: 'p-bg-error',
+      kind: 'url',
+      url: 'http://127.0.0.1/private'
+    })
+    expect(placeholder.status).toBe('indexing')
+    await studio.waitForPendingSources()
+    const rows = await fake.bridge.collections.list('sources', { where: { projectId: 'p-bg-error' } })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].status).toBe('error')
+    expect(rows[0].errorReason).toBeTruthy()
+  })
+
   it('sets the onboarding flag only after sample project and source succeed and is idempotent', async () => {
     const fake = createFakeBridge()
     const studio = createOrchestrator(fake.bridge, createMockLlm())

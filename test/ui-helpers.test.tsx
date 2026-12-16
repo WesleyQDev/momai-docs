@@ -22,6 +22,8 @@ import {
 import { ModalShell } from '../src/ui/shared/ModalShell'
 import {
   createOptimisticSource,
+  isPendingSourceStatus,
+  mergeRefreshedSources,
   mergeSavedSource,
   removeOptimisticSource
 } from '../src/ui/shared/source-state'
@@ -248,6 +250,21 @@ describe('optimistic source state', () => {
     expect(mergeSavedSource([temp, saved], 'temp-1', { ...saved })).toEqual([{ ...saved }])
     expect(mergeSavedSource([temp, existing], 'temp-1', null)).toEqual([existing])
     expect(removeOptimisticSource([temp, existing], 'temp-1')).toEqual([existing])
+  })
+
+  it('merges polled sources without dropping local placeholders or brand-new sources', () => {
+    expect(isPendingSourceStatus('indexing')).toBe(true)
+    expect(isPendingSourceStatus('queued')).toBe(true)
+    expect(isPendingSourceStatus('ready')).toBe(false)
+    expect(isPendingSourceStatus(undefined)).toBe(false)
+
+    const temp = { id: 'temp-1', status: 'indexing', createdAt: 100 }
+    const justSaved = { id: 'src-new', status: 'indexing', createdAt: 200 }
+    const stalePending = { id: 'src-stale', status: 'indexing', createdAt: 100 }
+    const ready = { id: 'src-ready', status: 'ready', createdAt: 50 }
+    expect(
+      mergeRefreshedSources([temp, justSaved, stalePending, ready], [ready], 150)
+    ).toEqual([temp, justSaved, ready])
   })
 })
 
