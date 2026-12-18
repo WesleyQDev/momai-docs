@@ -12,6 +12,12 @@ import {
 } from '../src/ui/shared/file-intake'
 import { unwrapApiResponse } from '../src/ui/shared/api-response'
 import {
+  isProviderConfigured,
+  requiresLoginAuth,
+  resolveLlmKeyEntry,
+  shouldFetchDynamicModels
+} from '../src/ui/shared/llm-provider-config'
+import {
   ACTIVE_GENERATIONS_STORAGE_KEY,
   activeGenerationsForProject,
   latestActiveGenerationForProject,
@@ -162,6 +168,78 @@ describe('api response unwrapping', () => {
     })
     expect(unwrapApiResponse({ ok: false, data: { error: 'bad' } })).toMatchObject({ ok: false, error: 'bad' })
     expect(unwrapApiResponse(null)).toMatchObject({ ok: false })
+  })
+})
+
+describe('llm provider configuration', () => {
+  const codexProvider = { id: 'openai_codex', requires_key: false, auth_mode: 'codex_subscription' }
+
+  it('treats a login-based provider without a signed-in account as not configured', () => {
+    // `/llm/keys` reports `configured: false` for Codex until a ChatGPT
+    // login is saved, even though it needs no API key. The bootstrap must
+    // not call POST /llm/models for it (the host answers 401).
+    const unauthenticated = { configured: false, requires_key: false, auth_mode: 'codex_subscription' }
+    expect(isProviderConfigured(codexProvider, unauthenticated)).toBe(false)
+    expect(shouldFetchDynamicModels(codexProvider, unauthenticated)).toBe(false)
+  })
+
+  it('loads dynamic models for a login-based provider once signed in', () => {
+    const authenticated = { configured: true, requires_key: false, auth_mode: 'codex_subscription' }
+    expect(isProviderConfigured(codexProvider, authenticated)).toBe(true)
+    expect(shouldFetchDynamicModels(codexProvider, authenticated)).toBe(true)
+  })
+
+  it('never fetches models for login-based providers without a keys entry', () => {
+    // Keys endpoint unavailable: the provider payload alone shows a login
+    // auth mode, so there is no proof of an authenticated account.
+    expect(isProviderConfigured(codexProvider, undefined)).toBe(false)
+    expect(shouldFetchDynamicModels(codexProvider, undefined)).toBe(false)
+    expect(isProviderConfigured(codexProvider, { requires_key: false })).toBe(false)
+  })
+
+  it('uses the keys status for api-key and keyless providers', () => {
+    const apiKeyProvider = { id: 'openai', requires_key: true, auth_mode: 'api_key' }
+    expect(isProviderConfigured(apiKeyProvider, { configured: true, requires_key: true })).toBe(true)
+    expect(shouldFetchDynamicModels(apiKeyProvider, { configured: true, requires_key: true })).toBe(true)
+    expect(isProviderConfigured(apiKeyProvider, { configured: false, requires_key: true })).toBe(false)
+    expect(isProviderConfigured(apiKeyProvider, undefined)).toBe(false)
+
+    const keylessProvider = { id: 'some-keyless', requires_key: false, auth_mode: 'none' }
+    expect(isProviderConfigured(keylessProvider, undefined)).toBe(true)
+    expect(shouldFetchDynamicModels(keylessProvider, undefined)).toBe(true)
+    // A reported status wins over the keyless declaration.
+    expect(isProviderConfigured(keylessProvider, { configured: false, requires_key: false })).toBe(false)
+  })
+
+  it('keeps local configured but out of the dynamic model fetch', () => {
+    const local = { id: 'local', requires_key: false, auth_mode: 'none' }
+    expect(isProviderConfigured(local, undefined)).toBe(true)
+    expect(shouldFetchDynamicModels(local, undefined)).toBe(false)
+    expect(shouldFetchDynamicModels(local, { configured: true, requires_key: false })).toBe(false)
+  })
+
+  it('preserves legacy payloads without requires_key or auth_mode', () => {
+    expect(isProviderConfigured({ id: 'legacy' }, undefined)).toBe(true)
+    expect(isProviderConfigured(null, undefined)).toBe(false)
+    expect(shouldFetchDynamicModels(null, undefined)).toBe(false)
+  })
+
+  it('classifies login auth modes generically', () => {
+    expect(requiresLoginAuth('codex_subscription')).toBe(true)
+    expect(requiresLoginAuth('oauth')).toBe(true)
+    expect(requiresLoginAuth('api_key')).toBe(false)
+    expect(requiresLoginAuth('none')).toBe(false)
+    expect(requiresLoginAuth('')).toBe(false)
+    expect(requiresLoginAuth(undefined)).toBe(false)
+  })
+
+  it('resolves keys entries case-insensitively', () => {
+    const entry = { configured: false, requires_key: false, auth_mode: 'codex_subscription' }
+    expect(resolveLlmKeyEntry({ openai_codex: entry }, 'openai_codex')).toEqual(entry)
+    expect(resolveLlmKeyEntry({ openai_codex: entry }, 'OpenAI_Codex')).toEqual(entry)
+    expect(resolveLlmKeyEntry({ openai_codex: entry }, 'openai')).toBeUndefined()
+    expect(resolveLlmKeyEntry(null, 'openai_codex')).toBeUndefined()
+    expect(resolveLlmKeyEntry({ openai_codex: 'masked' }, 'openai_codex')).toBeUndefined()
   })
 })
 

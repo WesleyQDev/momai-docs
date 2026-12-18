@@ -26,6 +26,11 @@ import { sanitizeSvgMarkup } from './ui/shared/safe-svg'
 import { decodeBase64ToBlob } from './ui/shared/base64'
 import { unwrapApiResponse } from './ui/shared/api-response'
 import {
+  isProviderConfigured,
+  resolveLlmKeyEntry,
+  shouldFetchDynamicModels
+} from './ui/shared/llm-provider-config'
+import {
   FILE_INTAKE_POLICIES,
   formatFileIntakeError,
   validateFileForIntake
@@ -370,6 +375,9 @@ export default function MomaiDocsPage() {
   const genPollRef = useRef<number | null>(null)
   const genPollTokenRef = useRef(0)
   const mountedRef = useRef(true)
+  // Mount-only bootstrap: React StrictMode double-invokes effects in
+  // dev, so a second call must not repeat the provider/model burst.
+  const bootstrapStartedRef = useRef(false)
 
   async function handleExtractBrandFromFile(file: File) {
     setLetterheadAnalysis(null)
@@ -677,6 +685,8 @@ export default function MomaiDocsPage() {
   }, [activeProject?.id, pendingPersistedSourceCount, locale])
 
   async function bootstrap() {
+    if (bootstrapStartedRef.current) return
+    bootstrapStartedRef.current = true
     if (!initialCache) setLoading(true)
 
     // Hydrate voices, jobs and provider models in the background so remote
@@ -713,12 +723,12 @@ export default function MomaiDocsPage() {
             : []
           const enriched = await Promise.all(
             provParsed.data.providers.map(async (p: any) => {
-              const keyEntry = keyMap[p.id] || keyMap[String(p.id).toLowerCase()]
-              const isConfigured = p.id === 'local' || !p.requires_key || Boolean(keyEntry?.configured)
+              const keyEntry = resolveLlmKeyEntry(keyMap, p.id)
+              const isConfigured = isProviderConfigured(p, keyEntry)
               let rawModels: any[] = Array.isArray(p.models) ? p.models : []
               if (p.id === 'local' && localDownloaded.length > 0) {
                 rawModels = localDownloaded
-              } else if (isConfigured && p.id !== 'local') {
+              } else if (shouldFetchDynamicModels(p, keyEntry)) {
                 const dynRes = await sdk.api.post('/llm/models', { provider: p.id }).catch(() => null)
                 const dyn = unwrapApiResponse(dynRes)
                 if (dyn.ok && Array.isArray(dyn.data?.models) && dyn.data.models.length > 0) {
