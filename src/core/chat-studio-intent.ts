@@ -15,7 +15,7 @@ export const STUDIO_GENERATABLE_TOOLS: ReadonlyArray<{
   { id: 'video', label: 'Vídeo Explicativo', description: 'Narrated explainer video with synchronized slides and subtitles (MP4)' },
   { id: 'apostila', label: 'Apostilas', description: 'Structured workbook / study guide with modules and exercises (DOCX/PDF)' },
   { id: 'podcast', label: 'Podcast', description: 'Two-voice dialogue audio podcast with SRT transcript (MP3/WAV)' },
-  { id: 'xlsx', label: 'Planilha', description: 'Structured Excel spreadsheet with formulas and tabs (XLSX)' },
+  { id: 'xlsx', label: 'Planilha', description: 'Styled Excel spreadsheet with formulas, number formats, conditional formatting, KPI cards, and tabs (XLSX)' },
   { id: 'report', label: 'Relatório Executivo', description: 'Executive report with summary, metrics, findings, and next steps (DOCX/PDF)' },
   { id: 'mindmap', label: 'Mapa Mental', description: 'Visual mind map diagram (PNG/JPG/SVG)' },
   { id: 'pptx', label: 'Slides', description: '16:9 presentation slide deck with speaker notes (PPTX/PDF)' },

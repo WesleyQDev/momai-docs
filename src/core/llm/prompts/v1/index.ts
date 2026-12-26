@@ -53,7 +53,7 @@ export function buildGroundingSystemPrompt(opts: {
     hasSources && !isNaturalMedia
       ? 'Fill the JSON "citations" field with the real references used, keeping the main text clean and natural.'
       : '',
-    'Never generate HTML or free-form layouts. Fill only the structured template slots and respect all character and item limits.',
+    'Never generate HTML or free-form web layouts. Fill the structured template slots and respect character and item limits. For xlsx, use the rich sheet styling, columns, conditionalFormats, summaryRows, kpiCards, and cell style fields to produce a polished workbook.',
     'TEACHING AND EDITORIAL STYLE: Write like an experienced teacher explaining the subject clearly to any knowledge level. Start with intuition and practical examples before technical terms. Do not use em dashes in titles or sentences; use commas, colons, or periods. Never use generic catalog statistics and never duplicate text inside boxes.',
     'Return exactly one valid JSON object, without markdown or comments.'
   ]
@@ -202,12 +202,28 @@ export function buildSlotFillPrompt(opts: {
       ].join('\n')
       : ''
 
+  const xlsxQualityRule =
+    opts.toolId === 'xlsx'
+      ? [
+        'SPREADSHEET (XLSX) QUALITY & STYLING:',
+        '- You have FULL styling and formula control: set "themeOverrides" (primary, accent, surface, surfaceAlt, textPrimary, textMuted, border, headingFont, bodyFont, titleFontSize 11-28, headerFontSize 8-20, bodyFontSize 7-18, zebraStriping) to match the user request.',
+        '- Declare "columns" for widths, alignment, headers colors, and real number formats ("currency_brl", "currency_usd", "currency_eur", "percent", "percent_int", "integer", "decimal", "date", "datetime", or custom Excel numFmt).',
+        '- For automatic color coding that updates live when the user edits values in Excel (e.g., negative=red, positive=green), set "signColors": true on the column or add "conditionalFormats" rules: { type: "signColors" | "cellIs" | "colorScale" | "dataBar" | "containsText", column | range, operator?, value?, value2?, text?, style?, positiveStyle?, negativeStyle?, zeroStyle? }.',
+        '- Store numbers as actual JSON numbers (never formatted strings like "R$ 100,00"). Use formulas directly as "=SUM(C5:C20)" or rich cell objects { value: cachedNumber, formula: "SUM(C5:C20)", numFmt: "currency_brl", style: { fontColor, bgColor, fontSize, bold, italic, align, border } }.',
+        '- Row numbering rule for formulas: row 1 starts with title (+1 if workbookTitle/title & showTitleBanner !== false), subtitle (+1 if subtitle), KPI cards (+3 rows: label, value, spacer if kpiCards), table header (+1), then data rows.',
+        '- Place totals in the CORRECT columns using "summaryRows": [{ label, labelCol, aggregates: { "2": "SUM" }, cells: { "3": { formula: "=C10-D10", value: 120 } }, style }]. Never stack unrelated summary items in one column and never blindly sum IDs, years, or percentages.',
+        '- Use "kpiCards" at the top of summary sheets and "merges" / "autoFilter" / "tabColor" / "orientation" when helpful.',
+        '- Honest boundary: native embedded Excel charts, pivot tables, VBA macros, and external workbook links are NOT supported by this engine.'
+      ].join('\n')
+      : ''
+
   return [
     `Tool: ${opts.toolId} | Template: ${opts.templateName}`,
     `Template style guide: ${opts.styleGuide}`,
     'Creative freedom and composition: adapt structure, pacing, and block variety to strengthen the source-grounded content within the chosen visual style. Develop real, in-depth content about the user topic. Never write about the tool, diagramming, or template structure.',
     apostilaDepthRule,
     pptxVarietyRule,
+    xlsxQualityRule,
     videoRule,
     quizRule,
     mediaRule,
@@ -352,13 +368,33 @@ export function buildRefinePrompt(opts: {
   targetSectionOrSlide?: string
   contextBlocks: string
   targetSizeHint?: string
+  toolId?: ToolId
+  slots?: SlotConstraint[]
 }): string {
+  const slotSpec =
+    Array.isArray(opts.slots) && opts.slots.length > 0
+      ? `Supported schema fields for "${opts.toolId || 'artifact'}":\n` +
+        opts.slots
+          .map(
+            (s) =>
+              `- "${s.key}" (${s.type}${s.required ? ', required' : ''}${s.maxItems ? `, max ${s.maxItems} items` : ''}): ${s.description}`
+          )
+          .join('\n')
+      : ''
+
+  const xlsxRefineHint =
+    opts.toolId === 'xlsx'
+      ? 'XLSX REFINEMENT TIP: To apply colors, font sizes, number formats, borders, conditional formatting (such as automatic red for negative / green for positive via signColors: true or conditionalFormats), formulas, KPI cards, or multi-column totals (summaryRows), write those exact supported fields into themeOverrides, columns, sheets[].conditionalFormats, sheets[].summaryRows, sheets[].kpiCards, or rich cell objects { value, formula, numFmt, style }. Native embedded charts, pivot tables, and VBA macros are unsupported.'
+      : ''
+
   return [
     'Refine the JSON artifact below according to the user instruction.',
     opts.targetSectionOrSlide
       ? `Specific focus: ${opts.targetSectionOrSlide}. Keep the rest as stable as possible.`
       : '',
     opts.targetSizeHint ? `Requested length or quantity for this revision (must respect): ${opts.targetSizeHint}` : '',
+    slotSpec,
+    xlsxRefineHint,
     `Instruction: ${opts.instruction}`,
     opts.contextBlocks ? `Source excerpts for reference:\n${opts.contextBlocks}` : '',
     `Current artifact:\n${opts.currentJson}`,

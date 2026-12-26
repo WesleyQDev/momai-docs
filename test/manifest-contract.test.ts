@@ -43,7 +43,7 @@ describe('main manifest contract', () => {
 
   it('keeps versions and routes/tools/runtime handlers aligned', () => {
     expect(manifest.id).toBe('momai-docs')
-    expect(manifest.version).toBe('1.2.0')
+    expect(manifest.version).toBe('1.4.0')
     expectToolSchemas(manifest)
 
     const handlers = runtimeCases(runtimeSource)
@@ -154,7 +154,7 @@ describe('demo manifest contract', () => {
   it('declares the expected uiOnly tool allowlist with real schemas', () => {
     expect(manifest.id).toBe('momai-docs-demo')
     expect(manifest.demoOf).toBe('momai-docs')
-    expect(manifest.version).toBe('1.1.0')
+    expect(manifest.version).toBe('1.1.1')
     expectToolSchemas(manifest)
     expect(manifest.tools.map((tool: any) => tool.name).sort()).toEqual([...expectedTools].sort())
     for (const tool of manifest.tools) {

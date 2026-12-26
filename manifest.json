@@ -1,7 +1,7 @@
 {
   "id": "momai-docs",
   "name": "MomAI Docs",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "is_official": true,
   "author": "WesleyQDev",
   "description": "Studio for creating documents, academic papers, letterhead fills, presentations, podcasts, and explainer videos grounded in your sources.",
@@ -204,7 +204,18 @@
   "tools": [
     {
       "name": "docs_project_manage",
-      "permission": "allow",
+      "permission": {
+        "policy": "allow",
+        "rules": [
+          {
+            "id": "ask_delete_project",
+            "field": "action",
+            "pattern": "^(delete|delete_many)$",
+            "policy": "ask",
+            "reason": "Excluir projetos remove fontes, artefatos e arquivos vinculados."
+          }
+        ]
+      },
       "description": "Creates, lists, opens, updates, deletes, exports, or imports isolated MomAI Docs projects (each project maintains its own sources, history, and artifacts).",
       "parameters": {
         "type": "object",

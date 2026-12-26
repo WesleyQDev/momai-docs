@@ -63,7 +63,7 @@ import { ensureVideoStoryboard, resolveVideoAspectRatio } from './engines/video-
 import {
   exportFlashcardsCsvAndAnki,
   renderMindMapOrTimelineSvg,
-  renderXlsxWorkbook
+  renderXlsxWorkbookWithReport
 } from './engines/study-data-engines.ts'
 
 const OPEN_OBJECT_SCHEMA = z.record(z.string(), z.any())
@@ -2069,17 +2069,32 @@ export class StudioOrchestrator {
     }
 
     if (opts.toolId === 'xlsx') {
-      const xlsxBuf = renderXlsxWorkbook({
+      const xlsxRes = renderXlsxWorkbookWithReport({
+        workbookTitle:
+          typeof opts.structuredData.workbookTitle === 'string'
+            ? opts.structuredData.workbookTitle
+            : typeof opts.structuredData.title === 'string'
+              ? opts.structuredData.title
+              : undefined,
+        subtitle: typeof opts.structuredData.subtitle === 'string' ? opts.structuredData.subtitle : undefined,
+        showTitleBanner:
+          typeof opts.structuredData.showTitleBanner === 'boolean'
+            ? opts.structuredData.showTitleBanner
+            : undefined,
+        themeOverrides:
+          opts.structuredData.themeOverrides && typeof opts.structuredData.themeOverrides === 'object'
+            ? opts.structuredData.themeOverrides
+            : undefined,
         sheets: Array.isArray(opts.structuredData.sheets) ? opts.structuredData.sheets : [],
         tokens: opts.tokens,
         locale
       })
-      await this.bridge.sessionFiles.write(`${baseDir}/${tr('planilha')}.xlsx`, xlsxBuf)
+      await this.bridge.sessionFiles.write(`${baseDir}/${tr('planilha')}.xlsx`, xlsxRes.buffer)
       exportFiles.xlsx = `${baseDir}/${tr('planilha')}.xlsx`
       return {
-        previewSvgs: [],
+        previewSvgs: xlsxRes.previewSvgs,
         exportFiles,
-        qaReport: { passed: true, checkedAt: Date.now(), pagesOrSlidesChecked: 1, issues: [], repairsApplied: 0 }
+        qaReport: xlsxRes.qaReport
       }
     }
 
@@ -2193,6 +2208,10 @@ export class StudioOrchestrator {
       hasSources: ragRes.chunks.length > 0,
       toolId: current.toolId
     })
+    const template = localizeTemplate(
+      templateRegistry.getById(current.templateId) || templateRegistry.getDefaultForTool(current.toolId),
+      locale
+    )
     const refinedRes = await this.llm.completeStructured({
       system,
       user: buildRefinePrompt({
@@ -2200,7 +2219,9 @@ export class StudioOrchestrator {
         instruction: opts.instruction,
         targetSectionOrSlide: opts.targetSectionOrSlide,
         contextBlocks: ragRes.contextText,
-        targetSizeHint: opts.targetSizeHint
+        targetSizeHint: opts.targetSizeHint,
+        toolId: current.toolId,
+        slots: template.slots
       }),
       schema: OPEN_OBJECT_SCHEMA,
       locale
@@ -2210,10 +2231,6 @@ export class StudioOrchestrator {
     const refinedData = { ...refinedRes.data, citations: refinedCitations }
 
     const nextVersion = current.currentVersion + 1
-    const template = localizeTemplate(
-      templateRegistry.getById(current.templateId) || templateRegistry.getDefaultForTool(current.toolId),
-      locale
-    )
     const brandKit = await getBrandKitForProject(this.bridge, current.projectId, locale)
     const tokens = templateRegistry.applyBrandKit(template, brandKit)
 

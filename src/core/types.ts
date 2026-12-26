@@ -185,7 +185,7 @@ export interface LicenseMetadata {
 export interface SlotConstraint {
   key: string
   label: string
-  type: 'string' | 'string[]' | 'object[]' | 'number'
+  type: 'string' | 'string[]' | 'object[]' | 'number' | 'boolean' | 'object'
   required?: boolean
   maxChars?: number
   maxItems?: number
