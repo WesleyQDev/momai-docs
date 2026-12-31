@@ -41,7 +41,10 @@ const workerConfig = {
   platform: 'node',
   target: 'node20',
   outfile: 'dist/runtime.js',
-  external: ['@resvg/resvg-wasm', 'docx', 'fflate', 'pdf-lib', 'pptxgenjs', 'unpdf', 'zod']
+  // Bundle pure JS/TS dependencies so the packaged zip does not carry a massive
+  // node_modules tree (docx/pdf-lib/zod/pptxgenjs). Keep @resvg/resvg-wasm
+  // external so its .wasm binary resolves cleanly at runtime.
+  external: ['@resvg/resvg-wasm']
 }
 
 if (watch) {
