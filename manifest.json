@@ -1,7 +1,7 @@
 {
   "id": "momai-docs",
   "name": "MomAI Docs",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "is_official": true,
   "author": "WesleyQDev",
   "description": "Studio for creating documents, academic papers, letterhead fills, presentations, podcasts, and explainer videos grounded in your sources.",
@@ -119,7 +119,8 @@
     "network",
     "filesystem:read",
     "filesystem:write",
-    "chat:messages"
+    "chat:messages",
+    "clipboard"
   ],
   "storage": {
     "description": "Local projects, indexed sources, vector chunks, generated artifacts and versions, brand kits, preferences, onboarding state, imported custom template metadata, and TTS audio cache (declared retention: 90 days), plus generated/imported files in session-files.",
